@@ -145,6 +145,10 @@
   // Estado dos Blocos de Provas e do Editor Manual
   const ALL_BLOCKS_ID = '__ALL__';
   const SYSTEM_BANK_MARKER = '__SYSTEM_QUIZ_BANK__';
+  const SYSTEM_MEDIA_PREFIX = '__SYSTEM_MEDIA__:';
+  const CLOUD_MEDIA_REF_PREFIX = 'cloud-media:';
+  const MEDIA_CHUNK_SIZE = 320000;
+  const blobUrlCache = new Map();
   let quizBank = {
     version: 2,
     activeBlockId: 'blk_default',
@@ -264,25 +268,58 @@
     }
   }
 
-  // --- Armazenamento Persistente de Alta Capacidade (IndexedDB + fallback localStorage) ---
+  // --- Armazenamento Persistente de Alta Capacidade (IndexedDB v2: settings + media cache) ---
   const QuestionDB = {
     dbName: 'GardenGoldQuizDB',
     storeName: 'settings',
+    mediaStoreName: 'media',
     keyV2: 'quiz_blocks_state',
     keyLegacy: 'custom_questions',
     open() {
       return new Promise((resolve, reject) => {
         if (!window.indexedDB) return reject(new Error('IndexedDB indisponível'));
-        const req = indexedDB.open(this.dbName, 1);
+        const req = indexedDB.open(this.dbName, 2);
         req.onupgradeneeded = () => {
           const db = req.result;
           if (!db.objectStoreNames.contains(this.storeName)) {
             db.createObjectStore(this.storeName);
           }
+          if (!db.objectStoreNames.contains(this.mediaStoreName)) {
+            db.createObjectStore(this.mediaStoreName);
+          }
         };
         req.onsuccess = () => resolve(req.result);
         req.onerror = () => reject(req.error);
       });
+    },
+    async saveMedia(mediaId, dataUrl) {
+      try {
+        const db = await this.open();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(this.mediaStoreName, 'readwrite');
+          tx.objectStore(this.mediaStoreName).put(dataUrl, mediaId);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      } catch (e) {
+        console.warn('IndexedDB saveMedia warning:', e);
+      }
+    },
+    async getMedia(mediaId) {
+      try {
+        const db = await this.open();
+        const val = await new Promise((resolve, reject) => {
+          const tx = db.transaction(this.mediaStoreName, 'readonly');
+          const req = tx.objectStore(this.mediaStoreName).get(mediaId);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        db.close();
+        return typeof val === 'string' ? val : null;
+      } catch (e) {
+        return null;
+      }
     },
     async saveBank(bankObj) {
       try {
@@ -515,17 +552,224 @@
     }
   }
 
-  // --- Sincronização do Banco de Questões e Blocos na Nuvem (Supabase) ---
+  // --- Utilitários de Mídia (Hash + Blob URL nativo para GIFs fluidos no Celular/Tablet) ---
+  function computeMediaId(str) {
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    const step = Math.max(1, Math.floor(str.length / 4000));
+    for (let i = 0; i < str.length; i += step) {
+      const c = str.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= c + i;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return `m_${str.length}_${(h1 >>> 0).toString(36)}_${(h2 >>> 0).toString(36)}`;
+  }
+
+  function getRenderableMediaUrl(src) {
+    if (typeof src !== 'string') return '';
+    if (!src.startsWith('data:')) return src;
+    // Converte GIFs/WebPs/mídias grandes para Blob URL nativo (evita congelamento em celulares e tablets Android/iOS)
+    const shouldUseBlob = isGifSource(src) || /^data:image\/webp/i.test(src) || src.length > 120000;
+    if (!shouldUseBlob) return src;
+
+    if (blobUrlCache.has(src)) {
+      return blobUrlCache.get(src);
+    }
+
+    try {
+      const commaIdx = src.indexOf(',');
+      if (commaIdx === -1) return src;
+      const header = src.slice(5, commaIdx);
+      const mime = header.split(';')[0] || 'image/gif';
+      const b64 = src.slice(commaIdx + 1);
+      const binStr = atob(b64);
+      const len = binStr.length;
+      const bytes = new Uint8Array(len);
+      for (let i = 0; i < len; i++) {
+        bytes[i] = binStr.charCodeAt(i);
+      }
+      const blob = new Blob([bytes], { type: mime });
+      const blobUrl = URL.createObjectURL(blob);
+      blobUrlCache.set(src, blobUrl);
+      return blobUrl;
+    } catch (err) {
+      console.warn('Fallback para Data URL:', err);
+      return src;
+    }
+  }
+
+  // --- Sincronização do Banco de Questões, Blocos e Mídias (em partes) na Nuvem (Supabase) ---
   const CloudQuizSync = {
-    async saveBank(bankObj) {
+    async uploadMediaIfNeeded(dataUrl, onProgress) {
+      const mediaId = computeMediaId(dataUrl);
+      await QuestionDB.saveMedia(mediaId, dataUrl);
+
+      if (!supabase) return dataUrl;
+
+      // Verifica se a mídia já existe na nuvem (evita reenviar fotos/GIFs repetidos)
+      const firstKey = `${SYSTEM_MEDIA_PREFIX}${mediaId}:0`;
+      const { data: existing, error: checkErr } = await supabase
+        .from('avaliacoes')
+        .select('id, total')
+        .eq('candidate_name', firstKey)
+        .limit(1);
+
+      if (!checkErr && existing && existing.length > 0) {
+        return `${CLOUD_MEDIA_REF_PREFIX}${mediaId}`;
+      }
+
+      const totalChunks = Math.ceil(dataUrl.length / MEDIA_CHUNK_SIZE);
+      const nowIso = new Date().toISOString();
+
+      for (let idx = 0; idx < totalChunks; idx++) {
+        if (onProgress && totalChunks > 1) {
+          onProgress(`Enviando mídia/GIF para a nuvem (parte ${idx + 1} de ${totalChunks})...`);
+        }
+        const chunkStr = dataUrl.slice(idx * MEDIA_CHUNK_SIZE, (idx + 1) * MEDIA_CHUNK_SIZE);
+        const { error: chunkErr } = await supabase
+          .from('avaliacoes')
+          .insert([{
+            candidate_name: `${SYSTEM_MEDIA_PREFIX}${mediaId}:${idx}`,
+            score: idx,
+            total: totalChunks,
+            percentage: 0,
+            answers: { chunk: chunkStr },
+            created_at: nowIso
+          }]);
+        if (chunkErr) throw chunkErr;
+      }
+
+      return `${CLOUD_MEDIA_REF_PREFIX}${mediaId}`;
+    },
+
+    async downloadMedia(mediaId) {
+      const cached = await QuestionDB.getMedia(mediaId);
+      if (cached) return cached;
+      if (!supabase) return null;
+
+      try {
+        const { data, error } = await supabase
+          .from('avaliacoes')
+          .select('score, total, answers')
+          .like('candidate_name', `${SYSTEM_MEDIA_PREFIX}${mediaId}:%`)
+          .order('score', { ascending: true });
+
+        if (error || !data || data.length === 0) return null;
+
+        const chunkMap = new Map();
+        let expectedTotal = data[0].total || data.length;
+        data.forEach(row => {
+          if (row && row.answers && typeof row.answers.chunk === 'string') {
+            chunkMap.set(row.score, row.answers.chunk);
+            if (row.total > expectedTotal) expectedTotal = row.total;
+          }
+        });
+
+        let fullStr = '';
+        for (let i = 0; i < expectedTotal; i++) {
+          if (!chunkMap.has(i)) return null;
+          fullStr += chunkMap.get(i);
+        }
+
+        if (fullStr) {
+          await QuestionDB.saveMedia(mediaId, fullStr);
+          return fullStr;
+        }
+      } catch (err) {
+        console.warn('Erro ao baixar mídia da nuvem:', mediaId, err);
+      }
+      return null;
+    },
+
+    async hydrateBankMedia(bankObj) {
+      if (!bankObj || !Array.isArray(bankObj.blocks)) return bankObj;
+
+      // Coleta todos os IDs únicos referenciados (priorizando bloco ativo)
+      const mediaIds = new Set();
+      const sortedBlocks = [...bankObj.blocks].sort((a, b) => (a.id === bankObj.activeBlockId ? -1 : b.id === bankObj.activeBlockId ? 1 : 0));
+      sortedBlocks.forEach(blk => {
+        (blk.questions || []).forEach(q => {
+          (q.images || []).forEach(img => {
+            const s = typeof img === 'string' ? img : (img && img.src);
+            if (typeof s === 'string' && s.startsWith(CLOUD_MEDIA_REF_PREFIX)) {
+              mediaIds.add(s.slice(CLOUD_MEDIA_REF_PREFIX.length));
+            }
+          });
+        });
+      });
+
+      const idList = Array.from(mediaIds);
+      if (idList.length === 0) return bankObj;
+
+      const resolvedMap = new Map();
+      // Baixa em lotes paralelos de 4 para carregar rápido no tablet/celular
+      const batchSize = 4;
+      for (let i = 0; i < idList.length; i += batchSize) {
+        const batch = idList.slice(i, i + batchSize);
+        const results = await Promise.all(batch.map(id => this.downloadMedia(id)));
+        batch.forEach((id, idx) => {
+          if (results[idx]) resolvedMap.set(id, results[idx]);
+        });
+      }
+
+      // Substitui cada referência cloud-media:<id> pelo Data URL real hidratado
+      bankObj.blocks.forEach(blk => {
+        (blk.questions || []).forEach(q => {
+          if (!Array.isArray(q.images)) return;
+          q.images = q.images.map(img => {
+            if (typeof img === 'string' && img.startsWith(CLOUD_MEDIA_REF_PREFIX)) {
+              const id = img.slice(CLOUD_MEDIA_REF_PREFIX.length);
+              return resolvedMap.get(id) || img;
+            }
+            if (img && typeof img === 'object' && typeof img.src === 'string' && img.src.startsWith(CLOUD_MEDIA_REF_PREFIX)) {
+              const id = img.src.slice(CLOUD_MEDIA_REF_PREFIX.length);
+              return { ...img, src: resolvedMap.get(id) || img.src };
+            }
+            return img;
+          });
+        });
+      });
+
+      return bankObj;
+    },
+
+    async saveBank(bankObj, onProgress) {
       if (!supabase) return { ok: false, reason: 'Banco em nuvem não configurado' };
       try {
+        // Cria uma cópia leve do banco trocando mídias grandes por referências em partes (suporta GIFs de vários MB!)
+        const cloudBankCopy = JSON.parse(JSON.stringify(bankObj));
+        const uploadedThisRun = new Map();
+
+        for (const blk of (cloudBankCopy.blocks || [])) {
+          for (const q of (blk.questions || [])) {
+            if (!Array.isArray(q.images)) continue;
+            for (let j = 0; j < q.images.length; j++) {
+              const imgObj = q.images[j];
+              const rawSrc = typeof imgObj === 'string' ? imgObj : (imgObj && imgObj.src);
+              if (typeof rawSrc === 'string' && rawSrc.startsWith('data:') && rawSrc.length > 40000) {
+                let ref = uploadedThisRun.get(rawSrc);
+                if (!ref) {
+                  ref = await this.uploadMediaIfNeeded(rawSrc, onProgress);
+                  uploadedThisRun.set(rawSrc, ref);
+                }
+                if (typeof imgObj === 'string') {
+                  q.images[j] = ref;
+                } else {
+                  imgObj.src = ref;
+                }
+              }
+            }
+          }
+        }
+
         const payload = {
           candidate_name: SYSTEM_BANK_MARKER,
           score: -1,
           total: -1,
           percentage: -1,
-          answers: bankObj,
+          answers: cloudBankCopy,
           created_at: new Date().toISOString()
         };
         const { data, error } = await supabase
@@ -548,6 +792,7 @@
         return { ok: false, reason: err.message || 'Erro de conexão' };
       }
     },
+
     async loadBank() {
       if (!supabase) return null;
       try {
@@ -560,13 +805,14 @@
 
         if (error) throw error;
         if (data && data.length > 0 && data[0].answers && Array.isArray(data[0].answers.blocks) && data[0].answers.blocks.length > 0) {
-          return data[0].answers;
+          return await this.hydrateBankMedia(data[0].answers);
         }
       } catch (err) {
         console.warn('Falha ao carregar banco de questões da nuvem:', err);
       }
       return null;
     },
+
     async clearBank() {
       if (!supabase) return;
       try {
@@ -830,7 +1076,9 @@
       showImportStatus(`${statusMessage} Sincronizando na nuvem...`, false);
     }
 
-    const cloudRes = await CloudQuizSync.saveBank(quizBank);
+    const cloudRes = await CloudQuizSync.saveBank(quizBank, (progressTxt) => {
+      showImportStatus(`☁️ ${progressTxt}`, false);
+    });
     if (cloudRes.ok) {
       if (statusMessage) {
         showImportStatus(`${statusMessage} ☁️ Salvo na nuvem (todos os tablets receberão ao atualizar).`, false);
@@ -989,7 +1237,7 @@
   }
 
   function isGifSource(src) {
-    return typeof src === 'string' && (/^data:image\/gif/i.test(src) || /\.gif(\?|#|$)/i.test(src));
+    return typeof src === 'string' && (/^data:image\/gif/i.test(src) || src.includes(';base64,R0lGOD') || /\.gif(\?|#|$)/i.test(src));
   }
 
   // --- Compressão Inteligente de Imagens (preserva 100% da animação de GIFs e WebPs) ---
@@ -1005,9 +1253,11 @@
           file.type === 'image/svg+xml' ||
           fileName.endsWith('.gif') ||
           fileName.endsWith('.webp') ||
-          fileName.endsWith('.svg');
+          fileName.endsWith('.svg') ||
+          isGifSource(dataUrl) ||
+          dataUrl.includes(';base64,UklGR');
 
-        // GIFs, WebPs e SVGs mantêm o arquivo original para preservar a animação/vetores
+        // GIFs, WebPs e SVGs mantêm o arquivo original intacto (zero congelamento)
         if (isAnimatedOrVector) {
           resolve(dataUrl);
           return;
@@ -1059,9 +1309,10 @@
       const card = document.createElement('div');
       card.className = 'qm-image-item';
       const gifTag = isGifSource(imgObj.src) ? '<span class="gif-badge">GIF</span>' : '';
+      const displaySrc = getRenderableMediaUrl(imgObj.src);
       card.innerHTML = `
         ${gifTag}
-        <img src="${imgObj.src}" alt="Prévia ${idx + 1}" class="qm-image-thumb">
+        <img src="${displaySrc}" alt="Prévia ${idx + 1}" class="qm-image-thumb">
         <button type="button" class="qm-image-remove" title="Remover mídia">✕</button>
         <input type="text" class="qm-image-caption-input" placeholder="Legenda opcional..." value="${escapeHtml(imgObj.caption || '')}">
       `;
@@ -1528,6 +1779,7 @@
       const src = typeof imgItem === 'string' ? imgItem : imgItem.src;
       const caption = typeof imgItem === 'object' && imgItem.caption ? imgItem.caption : `Imagem ${idx + 1}`;
       const isGif = isGifSource(src);
+      const displaySrc = getRenderableMediaUrl(src);
 
       const card = document.createElement('div');
       card.className = 'image-card';
@@ -1536,7 +1788,7 @@
       card.innerHTML = `
         <div class="image-wrapper">
           ${isGif ? '<span class="gif-badge">GIF</span>' : ''}
-          <img src="${src}" alt="${caption}" loading="${isGif ? 'eager' : 'lazy'}">
+          <img src="${displaySrc}" alt="${caption}" loading="${isGif ? 'eager' : 'lazy'}" decoding="async">
           <div class="zoom-hint">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="white"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
             Ampliar
@@ -1545,7 +1797,7 @@
         ${caption ? `<div class="image-caption">${caption}</div>` : ''}
       `;
 
-      card.addEventListener('click', () => openLightbox(src, caption));
+      card.addEventListener('click', () => openLightbox(displaySrc, caption));
       imagesContainer.appendChild(card);
     });
   }
@@ -1771,17 +2023,17 @@
     adminTableBody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 24px;">Carregando registros...</td></tr>';
     let data = [];
 
-    // Tenta buscar da nuvem primeiro (filtrando o registro interno de configuração do banco de questões)
+    // Tenta buscar da nuvem primeiro (filtrando todos os registros internos __SYSTEM_*)
     if (supabase) {
       try {
         const { data: cloudData, error } = await supabase
           .from('avaliacoes')
           .select('*')
-          .neq('candidate_name', SYSTEM_BANK_MARKER)
+          .not('candidate_name', 'like', '__SYSTEM_%')
           .order('created_at', { ascending: false });
 
         if (!error && cloudData) {
-          data = cloudData.filter(item => item.candidate_name !== SYSTEM_BANK_MARKER);
+          data = cloudData.filter(item => !String(item.candidate_name || '').startsWith('__SYSTEM_'));
         }
       } catch (e) {
         console.warn('Falha ao carregar do Supabase:', e);
@@ -1791,7 +2043,7 @@
     // Se a nuvem falhou ou não está configurada, usa o histórico local do tablet
     if (!data || data.length === 0) {
       data = JSON.parse(localStorage.getItem('garden_gold_evaluations') || '[]')
-        .filter(item => item.candidate_name !== SYSTEM_BANK_MARKER);
+        .filter(item => !String(item.candidate_name || '').startsWith('__SYSTEM_'));
     }
 
     allEvaluationsCache = data;
@@ -2288,7 +2540,7 @@
 
   // --- Lightbox Modal ---
   function openLightbox(src, caption) {
-    lightboxImg.src = src;
+    lightboxImg.src = getRenderableMediaUrl(src);
     lightboxCaption.textContent = caption || 'Visualização da Imagem';
     lightbox.classList.add('active');
   }
@@ -2625,13 +2877,16 @@
         if (files.length === 0) return;
 
         showImportStatus(`Processando ${files.length} mídia(s)...`, false);
-        let hasLargeGif = false;
+        let gifCount = 0;
+        let imgCount = 0;
         for (const file of files) {
           try {
-            if ((file.type === 'image/gif' || /\.gif$/i.test(file.name)) && file.size > 3.5 * 1024 * 1024) {
-              hasLargeGif = true;
-            }
             const processedDataUrl = await compressImageFile(file);
+            if (isGifSource(processedDataUrl)) {
+              gifCount++;
+            } else {
+              imgCount++;
+            }
             qmDraftImages.push({
               src: processedDataUrl,
               caption: ''
@@ -2641,10 +2896,10 @@
           }
         }
         renderQmImagesPreview();
-        const extraHint = hasLargeGif
-          ? ' (Dica: GIFs maiores que 3,5 MB podem demorar mais para sincronizar na nuvem — você também pode usar "Adicionar por Link".)'
-          : '';
-        showImportStatus(`✓ ${files.length} imagem(ns)/GIF(s) anexado(s) à questão.${extraHint}`, false);
+        const parts = [];
+        if (gifCount > 0) parts.push(`${gifCount} GIF(s) animado(s)`);
+        if (imgCount > 0) parts.push(`${imgCount} imagem(ns)`);
+        showImportStatus(`✓ Anexado com sucesso: ${parts.join(' e ')}. Clique em "Salvar" para enviar para a nuvem.`, false);
         qmImageInput.value = '';
       });
     }
