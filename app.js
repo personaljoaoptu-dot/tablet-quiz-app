@@ -116,6 +116,7 @@
   const qmQuestionForm = document.getElementById('qm-question-form');
   const qmQuestionText = document.getElementById('qm-question-text');
   const btnQmAddImages = document.getElementById('btn-qm-add-images');
+  const btnQmAddImageUrl = document.getElementById('btn-qm-add-image-url');
   const qmImageInput = document.getElementById('qm-image-input');
   const qmImagesPreview = document.getElementById('qm-images-preview');
   const btnQmAddOption = document.getElementById('btn-qm-add-option');
@@ -987,13 +988,27 @@
     }
   }
 
-  // --- Compressão Inteligente de Imagens Enviadas (otimizada para sincronização em nuvem) ---
+  function isGifSource(src) {
+    return typeof src === 'string' && (/^data:image\/gif/i.test(src) || /\.gif(\?|#|$)/i.test(src));
+  }
+
+  // --- Compressão Inteligente de Imagens (preserva 100% da animação de GIFs e WebPs) ---
   function compressImageFile(file, maxDimension = 850, quality = 0.74) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = (e) => {
         const dataUrl = e.target.result;
-        if (file.type === 'image/svg+xml') {
+        const fileName = (file.name || '').toLowerCase();
+        const isAnimatedOrVector =
+          file.type === 'image/gif' ||
+          file.type === 'image/webp' ||
+          file.type === 'image/svg+xml' ||
+          fileName.endsWith('.gif') ||
+          fileName.endsWith('.webp') ||
+          fileName.endsWith('.svg');
+
+        // GIFs, WebPs e SVGs mantêm o arquivo original para preservar a animação/vetores
+        if (isAnimatedOrVector) {
           resolve(dataUrl);
           return;
         }
@@ -1017,7 +1032,7 @@
           ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
           try {
-            // JPEG garante tamanho super compacto (~35-80KB) para sincronizar 27+ fotos rapidamente na nuvem
+            // JPEG garante tamanho super compacto (~35-80KB) para sincronizar fotos estáticas rapidamente na nuvem
             resolve(canvas.toDataURL('image/jpeg', quality));
           } catch (_) {
             resolve(dataUrl);
@@ -1036,16 +1051,18 @@
     qmImagesPreview.innerHTML = '';
 
     if (qmDraftImages.length === 0) {
-      qmImagesPreview.innerHTML = '<div class="qm-empty-hint">Nenhuma imagem anexada. Toque em "Adicionar Imagem(ns)" para escolher fotos da galeria ou computador.</div>';
+      qmImagesPreview.innerHTML = '<div class="qm-empty-hint">Nenhuma imagem ou GIF anexado. Toque em "Adicionar Imagem / GIF" ou cole um link direto.</div>';
       return;
     }
 
     qmDraftImages.forEach((imgObj, idx) => {
       const card = document.createElement('div');
       card.className = 'qm-image-item';
+      const gifTag = isGifSource(imgObj.src) ? '<span class="gif-badge">GIF</span>' : '';
       card.innerHTML = `
+        ${gifTag}
         <img src="${imgObj.src}" alt="Prévia ${idx + 1}" class="qm-image-thumb">
-        <button type="button" class="qm-image-remove" title="Remover imagem">✕</button>
+        <button type="button" class="qm-image-remove" title="Remover mídia">✕</button>
         <input type="text" class="qm-image-caption-input" placeholder="Legenda opcional..." value="${escapeHtml(imgObj.caption || '')}">
       `;
 
@@ -1510,6 +1527,7 @@
     images.forEach((imgItem, idx) => {
       const src = typeof imgItem === 'string' ? imgItem : imgItem.src;
       const caption = typeof imgItem === 'object' && imgItem.caption ? imgItem.caption : `Imagem ${idx + 1}`;
+      const isGif = isGifSource(src);
 
       const card = document.createElement('div');
       card.className = 'image-card';
@@ -1517,7 +1535,8 @@
 
       card.innerHTML = `
         <div class="image-wrapper">
-          <img src="${src}" alt="${caption}" loading="lazy">
+          ${isGif ? '<span class="gif-badge">GIF</span>' : ''}
+          <img src="${src}" alt="${caption}" loading="${isGif ? 'eager' : 'lazy'}">
           <div class="zoom-hint">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="white"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
             Ampliar
@@ -2605,21 +2624,45 @@
         const files = Array.from(e.target.files || []);
         if (files.length === 0) return;
 
-        showImportStatus(`Processando ${files.length} imagem(ns)...`, false);
+        showImportStatus(`Processando ${files.length} mídia(s)...`, false);
+        let hasLargeGif = false;
         for (const file of files) {
           try {
-            const compressedDataUrl = await compressImageFile(file);
+            if ((file.type === 'image/gif' || /\.gif$/i.test(file.name)) && file.size > 3.5 * 1024 * 1024) {
+              hasLargeGif = true;
+            }
+            const processedDataUrl = await compressImageFile(file);
             qmDraftImages.push({
-              src: compressedDataUrl,
+              src: processedDataUrl,
               caption: ''
             });
           } catch (err) {
-            console.warn('Erro ao processar imagem:', err);
+            console.warn('Erro ao processar imagem/GIF:', err);
           }
         }
         renderQmImagesPreview();
-        showImportStatus(`✓ ${files.length} imagem(ns) anexada(s) à questão.`, false);
+        const extraHint = hasLargeGif
+          ? ' (Dica: GIFs maiores que 3,5 MB podem demorar mais para sincronizar na nuvem — você também pode usar "Adicionar por Link".)'
+          : '';
+        showImportStatus(`✓ ${files.length} imagem(ns)/GIF(s) anexado(s) à questão.${extraHint}`, false);
         qmImageInput.value = '';
+      });
+    }
+
+    if (btnQmAddImageUrl) {
+      btnQmAddImageUrl.addEventListener('click', () => {
+        const url = prompt('Cole o link direto da imagem ou GIF (ex: https://.../exercicio.gif):');
+        if (!url || !url.trim()) return;
+        const cleanUrl = url.trim();
+        if (!/^https?:\/\//i.test(cleanUrl) && !/^data:image\//i.test(cleanUrl) && !/^images\//i.test(cleanUrl)) {
+          playErrorSound();
+          showImportStatus('✕ Link inválido. Cole um endereço começando com https:// ou http://.', true);
+          return;
+        }
+        qmDraftImages.push({ src: cleanUrl, caption: '' });
+        renderQmImagesPreview();
+        playSuccessSound();
+        showImportStatus('✓ Mídia adicionada por link com sucesso!', false);
       });
     }
 

@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=3.4">
+  <link rel="stylesheet" href="styles.css?v=3.5">
   <!-- Supabase JS Client para Banco de Dados na Nuvem -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -518,17 +518,22 @@
               ></textarea>
             </div>
 
-            <!-- Imagens da Questão -->
+            <!-- Imagens e GIFs da Questão -->
             <div class="qm-field">
               <div class="qm-field-header">
-                <label>Imagens da Questão (Opcional — 1 ou mais fotos)</label>
-                <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-add-images">
-                  🖼️ Adicionar Imagem(ns)
-                </button>
+                <label>Imagens / GIFs da Questão (Opcional — 1 ou mais mídias)</label>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-add-images">
+                    🖼️ Adicionar Imagem / GIF
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-add-image-url">
+                    🔗 Adicionar por Link
+                  </button>
+                </div>
               </div>
-              <input type="file" id="qm-image-input" accept="image/*" multiple style="display:none">
+              <input type="file" id="qm-image-input" accept="image/*,.gif,.webp" multiple style="display:none">
               <div class="qm-images-preview" id="qm-images-preview">
-                <div class="qm-empty-hint">Nenhuma imagem anexada. Toque em "Adicionar Imagem(ns)" para escolher fotos da galeria ou computador.</div>
+                <div class="qm-empty-hint">Nenhuma imagem ou GIF anexado. Toque em "Adicionar Imagem / GIF" ou cole um link direto.</div>
               </div>
             </div>
 
@@ -663,9 +668,9 @@
   <!-- Bibliotecas Locais para Exportação de Relatórios em PDF (Offline) -->
   <script src="libs/jspdf.umd.min.js"></script>
   <script src="libs/jspdf.plugin.autotable.min.js"></script>
-  <script src="config.js?v=3.2"></script>
-  <script src="questions.js?v=3.2"></script>
-  <script src="app.js?v=3.2"></script>
+  <script src="config.js?v=3.5"></script>
+  <script src="questions.js?v=3.5"></script>
+  <script src="app.js?v=3.5"></script>
   <script>
     // Registro do Service Worker para instalação no Android (PWA)
     if ('serviceWorker' in navigator) {
