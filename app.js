@@ -91,6 +91,9 @@
   const btnSound = document.getElementById('btn-sound');
   const btnTheme = document.getElementById('btn-theme');
   const btnFullscreen = document.getElementById('btn-fullscreen');
+  const btnGoHome = document.getElementById('btn-go-home');
+  const btnQuizHome = document.getElementById('btn-quiz-home');
+  const brandHomeLink = document.getElementById('brand-home-link');
   const fileLoader = document.getElementById('file-loader');
 
   // Modal Gerenciador e Editor de Questões (Manual + Imagens + JSON)
@@ -2219,6 +2222,25 @@
     document.body.removeChild(link);
   }
 
+  // --- Voltar para a Tela Inicial com Segurança ---
+  function goToHomeScreen() {
+    const isQuizInProgress = quizArea && quizArea.style.display !== 'none';
+    if (isQuizInProgress) {
+      if (!confirm('Deseja sair da avaliação em andamento e voltar para a tela inicial? O progresso atual não será salvo.')) {
+        return;
+      }
+    }
+
+    if (adminModal) adminModal.classList.remove('active');
+    if (detailModal) detailModal.classList.remove('active');
+    if (importModal) importModal.classList.remove('active');
+    if (lightbox) lightbox.classList.remove('active');
+
+    playClickSound();
+    resetForNewParticipant();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
   // --- Reiniciar para Novo Participante ---
   function resetForNewParticipant() {
     candidateName = '';
@@ -2418,6 +2440,11 @@
         if (document.exitFullscreen) document.exitFullscreen().catch(() => {});
       }
     });
+
+    // Botões Voltar para a Tela Inicial
+    if (btnGoHome) btnGoHome.addEventListener('click', goToHomeScreen);
+    if (btnQuizHome) btnQuizHome.addEventListener('click', goToHomeScreen);
+    if (brandHomeLink) brandHomeLink.addEventListener('click', goToHomeScreen);
 
     // Gerenciador de Blocos, Provas e Questões (Manual + Imagens + JSON + Nuvem)
     if (btnImportJson && importModal) {

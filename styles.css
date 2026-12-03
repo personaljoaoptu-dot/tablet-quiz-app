@@ -132,6 +132,42 @@ body.light-theme .app-header {
   display: flex;
   align-items: center;
   gap: 12px;
+  cursor: pointer;
+  transition: opacity 0.2s ease;
+}
+
+.brand:hover {
+  opacity: 0.9;
+}
+
+.btn-quiz-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  min-height: 34px;
+  border-radius: var(--radius-full);
+  background: var(--bg-card-alt);
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+}
+
+.btn-quiz-home svg {
+  width: 15px;
+  height: 15px;
+  fill: currentColor;
+}
+
+.btn-quiz-home:hover, .btn-quiz-home:active {
+  border-color: var(--border-active);
+  background: var(--primary-light);
+  color: var(--primary);
 }
 
 .brand-logo {
