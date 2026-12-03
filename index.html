@@ -17,7 +17,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/images/icon-512.png">
   <link rel="manifest" href="/manifest.json">
   <title>Avaliação Garden Gold</title>
-  <link rel="stylesheet" href="styles.css?v=2.9">
+  <link rel="stylesheet" href="styles.css?v=3.0">
   <!-- Supabase JS Client para Banco de Dados na Nuvem -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -340,24 +340,27 @@
     </div>
   </div>
 
-  <!-- Modal Gerenciador e Editor de Questões (Manual + Imagens + JSON) -->
+  <!-- Modal Gerenciador de Blocos, Provas e Questões (Manual + Imagens + JSON) -->
   <div class="import-modal" id="import-modal">
     <div class="detail-modal-container qm-modal-container">
       <div class="detail-header">
-        <h3>📝 Gerenciar Questões</h3>
+        <h3>📝 Gerenciar Provas e Questões</h3>
         <button class="btn-icon" id="import-modal-close" title="Fechar">✕</button>
       </div>
 
       <!-- Abas do Gerenciador -->
       <div class="qm-tabs">
-        <button type="button" class="qm-tab active" data-tab="editor" id="qm-tab-editor">
+        <button type="button" class="qm-tab active" data-tab="blocks" id="qm-tab-blocks">
+          🎯 Blocos &amp; Prova
+        </button>
+        <button type="button" class="qm-tab" data-tab="editor" id="qm-tab-editor">
           ➕ Nova Questão
         </button>
         <button type="button" class="qm-tab" data-tab="list" id="qm-tab-list">
           📋 Cadastradas (<span id="qm-count-badge">0</span>)
         </button>
         <button type="button" class="qm-tab" data-tab="json" id="qm-tab-json">
-          📂 Importar / Exportar JSON
+          📂 JSON / Backup
         </button>
       </div>
 
@@ -365,8 +368,65 @@
         <!-- Mensagem Global de Status -->
         <div class="import-status" id="import-status-msg" style="margin-top: 0; margin-bottom: 14px;"></div>
 
-        <!-- ABA 1: ADICIONAR / EDITAR QUESTÃO MANUALMENTE -->
-        <div class="qm-panel active" id="qm-panel-editor">
+        <!-- ABA 1: BLOCOS / PROVAS, SORTEIO ALEATÓRIO E LIMITE DE QUESTÕES -->
+        <div class="qm-panel active" id="qm-panel-blocks">
+          <!-- Configuração da Prova Ativa no Tablet -->
+          <div class="qm-config-card">
+            <div class="qm-config-title">⚙️ Prova Ativa no Tablet (O que os alunos vão responder)</div>
+
+            <div class="qm-field" style="margin-bottom: 14px;">
+              <label for="qm-active-exam-select">Selecionar Bloco / Prova Ativa:</label>
+              <select id="qm-active-exam-select" class="qm-select"></select>
+            </div>
+
+            <div class="qm-config-grid">
+              <div class="qm-field" style="margin-bottom: 0;">
+                <label for="qm-active-limit">Limite de questões por aluno:</label>
+                <input type="number" id="qm-active-limit" class="qm-input" min="0" max="500" value="12">
+                <div class="qm-hint">Ex: 12 (sorteia 12 dentre todas). Use <strong>0</strong> para aplicar todas.</div>
+              </div>
+
+              <div class="qm-field" style="margin-bottom: 0; display: flex; flex-direction: column; justify-content: center;">
+                <label>Ordem das questões:</label>
+                <label class="qm-toggle-box">
+                  <input type="checkbox" id="qm-active-shuffle" checked>
+                  <span>🔀 Sortear aleatoriamente (sem repetir para o mesmo aluno)</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="qm-active-summary" id="qm-active-summary">
+              Carregando configuração...
+            </div>
+          </div>
+
+          <!-- Criar Novo Bloco -->
+          <div class="qm-field" style="margin-top: 18px;">
+            <label for="qm-new-block-name">Criar Novo Bloco / Prova (ex: Avaliação de Dezembro, Janeiro...)</label>
+            <div class="qm-new-block-row">
+              <input type="text" id="qm-new-block-name" class="qm-input" placeholder="Ex: Avaliação de Dezembro">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-qm-create-block" style="min-height: 44px; padding: 0 18px;">
+                ➕ Criar Bloco
+              </button>
+            </div>
+          </div>
+
+          <!-- Lista de Todos os Blocos -->
+          <div class="qm-field" style="margin-bottom: 0;">
+            <label>Blocos Cadastrados:</label>
+            <div class="qm-blocks-list" id="qm-blocks-list">
+              <!-- Renderizado via JS -->
+            </div>
+          </div>
+        </div>
+
+        <!-- ABA 2: ADICIONAR / EDITAR QUESTÃO MANUALMENTE -->
+        <div class="qm-panel" id="qm-panel-editor">
+          <div class="qm-block-context-bar">
+            <span>📁 Salvando no bloco:</span>
+            <select id="qm-editor-block-select" class="qm-select qm-select-compact"></select>
+          </div>
+
           <form id="qm-question-form" onsubmit="return false;">
             <div class="qm-field">
               <label for="qm-question-text">Enunciado da Pergunta *</label>
@@ -419,7 +479,7 @@
 
             <div class="qm-form-actions">
               <button type="submit" class="btn btn-primary" id="btn-qm-save-question" style="flex: 1;">
-                💾 Salvar Questão
+                💾 Salvar Questão no Bloco
               </button>
               <button type="button" class="btn btn-secondary" id="btn-qm-cancel-edit" style="display: none;">
                 Cancelar Edição
@@ -428,18 +488,23 @@
           </form>
         </div>
 
-        <!-- ABA 2: LISTA DE QUESTÕES CADASTRADAS -->
+        <!-- ABA 3: LISTA DE QUESTÕES CADASTRADAS NO BLOCO -->
         <div class="qm-panel" id="qm-panel-list">
+          <div class="qm-block-context-bar">
+            <span>📁 Visualizando bloco:</span>
+            <select id="qm-list-block-select" class="qm-select qm-select-compact"></select>
+          </div>
+
           <div class="qm-list-toolbar">
             <button type="button" class="btn btn-primary btn-sm" id="btn-qm-new-from-list">
-              ➕ Adicionar Nova Questão
+              ➕ Adicionar Questão Neste Bloco
             </button>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-export-all">
-                📥 Exportar Banco (.json)
+                📥 Exportar Este Bloco (.json)
               </button>
               <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-clear-all" style="border-color: rgba(239, 68, 68, 0.45); color: var(--danger);">
-                🗑️ Limpar Todas
+                🗑️ Limpar Bloco
               </button>
             </div>
           </div>
@@ -448,24 +513,29 @@
           </div>
         </div>
 
-        <!-- ABA 3: IMPORTAR / EXPORTAR JSON -->
+        <!-- ABA 4: IMPORTAR / EXPORTAR JSON E BACKUP COMPLETO -->
         <div class="qm-panel" id="qm-panel-json">
           <input type="file" id="file-loader" accept=".json,application/json,text/plain,*/*" style="display:none">
+
+          <div class="qm-block-context-bar">
+            <span>📁 Bloco de destino para questões .json:</span>
+            <select id="qm-json-block-select" class="qm-select qm-select-compact"></select>
+          </div>
 
           <div class="qm-import-mode-row">
             <label class="qm-radio-chip">
               <input type="radio" name="qm-import-mode" value="replace" checked>
-              <span>Substituir questões atuais</span>
+              <span>Substituir questões do bloco</span>
             </label>
             <label class="qm-radio-chip">
               <input type="radio" name="qm-import-mode" value="append">
-              <span>Somar às questões atuais</span>
+              <span>Somar às questões do bloco</span>
             </label>
           </div>
 
           <div class="import-dropzone" id="import-dropzone">
             <div style="font-size: 30px;">📄</div>
-            <div style="font-weight: 700; font-size: 15px;">Selecionar arquivo .json do dispositivo</div>
+            <div style="font-weight: 700; font-size: 15px;">Selecionar arquivo .json (questões ou backup completo)</div>
             <div style="font-size: 13px; color: var(--text-muted);">Toque aqui para abrir seus arquivos ou arraste o .json para esta área</div>
             <button type="button" class="btn btn-primary btn-sm" id="btn-choose-json-file" style="margin-top: 6px;">
               Escolher Arquivo .json
@@ -486,10 +556,13 @@
 
           <div class="import-footer-actions">
             <button type="button" class="btn btn-secondary btn-sm" id="btn-download-template-json">
-              📥 Baixar Banco Atual / Modelo (.json)
+              📥 Exportar Bloco Atual (.json)
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-export-full-backup" style="border-color: rgba(59, 130, 246, 0.5); color: var(--primary);">
+              💾 Backup de Todos os Blocos (.json)
             </button>
             <button type="button" class="btn btn-secondary btn-sm" id="btn-restore-default-questions" style="display: none; border-color: rgba(245, 158, 11, 0.5); color: var(--warning);">
-              ↺ Restaurar 12 Questões Padrão
+              ↺ Restaurar Padrão
             </button>
           </div>
         </div>
@@ -511,9 +584,9 @@
   <!-- Bibliotecas Locais para Exportação de Relatórios em PDF (Offline) -->
   <script src="libs/jspdf.umd.min.js"></script>
   <script src="libs/jspdf.plugin.autotable.min.js"></script>
-  <script src="config.js?v=2.9"></script>
-  <script src="questions.js?v=2.9"></script>
-  <script src="app.js?v=2.9"></script>
+  <script src="config.js?v=3.0"></script>
+  <script src="questions.js?v=3.0"></script>
+  <script src="app.js?v=3.0"></script>
   <script>
     // Registro do Service Worker para instalação no Android (PWA)
     if ('serviceWorker' in navigator) {

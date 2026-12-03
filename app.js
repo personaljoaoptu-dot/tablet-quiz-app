@@ -123,7 +123,30 @@
   const btnQmExportAll = document.getElementById('btn-qm-export-all');
   const btnQmClearAll = document.getElementById('btn-qm-clear-all');
 
-  // Estado do Editor Manual
+  // Elementos de Blocos / Provas e Sorteio
+  const qmActiveExamSelect = document.getElementById('qm-active-exam-select');
+  const qmActiveLimit = document.getElementById('qm-active-limit');
+  const qmActiveShuffle = document.getElementById('qm-active-shuffle');
+  const qmActiveSummary = document.getElementById('qm-active-summary');
+  const qmNewBlockName = document.getElementById('qm-new-block-name');
+  const btnQmCreateBlock = document.getElementById('btn-qm-create-block');
+  const qmBlocksList = document.getElementById('qm-blocks-list');
+  const qmEditorBlockSelect = document.getElementById('qm-editor-block-select');
+  const qmListBlockSelect = document.getElementById('qm-list-block-select');
+  const qmJsonBlockSelect = document.getElementById('qm-json-block-select');
+  const btnExportFullBackup = document.getElementById('btn-export-full-backup');
+
+  // Estado dos Blocos de Provas e do Editor Manual
+  const ALL_BLOCKS_ID = '__ALL__';
+  const SYSTEM_BANK_MARKER = '__SYSTEM_QUIZ_BANK__';
+  let quizBank = {
+    version: 2,
+    activeBlockId: 'blk_default',
+    mixLimit: 12,
+    mixShuffle: true,
+    blocks: []
+  };
+  let qmSelectedBlockId = 'blk_default';
   let isUsingCustomBank = false;
   let qmEditingIndex = null;
   let qmDraftImages = [];
@@ -239,7 +262,8 @@
   const QuestionDB = {
     dbName: 'GardenGoldQuizDB',
     storeName: 'settings',
-    key: 'custom_questions',
+    keyV2: 'quiz_blocks_state',
+    keyLegacy: 'custom_questions',
     open() {
       return new Promise((resolve, reject) => {
         if (!window.indexedDB) return reject(new Error('IndexedDB indisponível'));
@@ -254,12 +278,12 @@
         req.onerror = () => reject(req.error);
       });
     },
-    async save(list) {
+    async saveBank(bankObj) {
       try {
         const db = await this.open();
         await new Promise((resolve, reject) => {
           const tx = db.transaction(this.storeName, 'readwrite');
-          tx.objectStore(this.storeName).put(list, this.key);
+          tx.objectStore(this.storeName).put(bankObj, this.keyV2);
           tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error);
         });
@@ -267,32 +291,82 @@
       } catch (e) {
         console.warn('IndexedDB save fallback:', e);
       }
-      // Também espelha no localStorage se couber (remove se exceder cota para evitar dados obsoletos)
       try {
-        localStorage.setItem('garden_gold_custom_questions', JSON.stringify(list));
+        localStorage.setItem('garden_gold_quiz_bank_v2', JSON.stringify(bankObj));
       } catch (e) {
-        try { localStorage.removeItem('garden_gold_custom_questions'); } catch (_) {}
+        try { localStorage.removeItem('garden_gold_quiz_bank_v2'); } catch (_) {}
       }
     },
-    async load() {
+    async loadBank() {
+      // 1. Tenta carregar v2 do IndexedDB
       try {
         const db = await this.open();
-        const data = await new Promise((resolve, reject) => {
+        const dataV2 = await new Promise((resolve, reject) => {
           const tx = db.transaction(this.storeName, 'readonly');
-          const req = tx.objectStore(this.storeName).get(this.key);
+          const req = tx.objectStore(this.storeName).get(this.keyV2);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        if (dataV2 && Array.isArray(dataV2.blocks) && dataV2.blocks.length > 0) {
+          db.close();
+          return dataV2;
+        }
+        // 2. Migração automática do formato v1 (array simples) no IndexedDB
+        const legacyData = await new Promise((resolve, reject) => {
+          const tx = db.transaction(this.storeName, 'readonly');
+          const req = tx.objectStore(this.storeName).get(this.keyLegacy);
           req.onsuccess = () => resolve(req.result);
           req.onerror = () => reject(req.error);
         });
         db.close();
-        if (Array.isArray(data)) return data;
+        if (Array.isArray(legacyData)) {
+          return {
+            version: 2,
+            activeBlockId: 'blk_default',
+            mixLimit: 12,
+            mixShuffle: true,
+            blocks: [{
+              id: 'blk_default',
+              name: 'Avaliação Inicial',
+              questionLimit: 12,
+              shuffleQuestions: true,
+              questions: legacyData
+            }]
+          };
+        }
       } catch (e) {
         console.warn('IndexedDB load fallback:', e);
       }
+      // 3. Fallback localStorage v2
       try {
-        const saved = localStorage.getItem('garden_gold_custom_questions');
-        if (saved) {
-          const parsed = JSON.parse(saved);
-          if (Array.isArray(parsed)) return parsed;
+        const savedV2 = localStorage.getItem('garden_gold_quiz_bank_v2');
+        if (savedV2) {
+          const parsed = JSON.parse(savedV2);
+          if (parsed && Array.isArray(parsed.blocks) && parsed.blocks.length > 0) return parsed;
+        }
+      } catch (e) {
+        localStorage.removeItem('garden_gold_quiz_bank_v2');
+      }
+      // 4. Fallback localStorage legado v1
+      try {
+        const savedLegacy = localStorage.getItem('garden_gold_custom_questions');
+        if (savedLegacy) {
+          const parsed = JSON.parse(savedLegacy);
+          if (Array.isArray(parsed)) {
+            return {
+              version: 2,
+              activeBlockId: 'blk_default',
+              mixLimit: 12,
+              mixShuffle: true,
+              blocks: [{
+                id: 'blk_default',
+                name: 'Avaliação Inicial',
+                questionLimit: 12,
+                shuffleQuestions: true,
+                questions: parsed
+              }]
+            };
+          }
         }
       } catch (e) {
         localStorage.removeItem('garden_gold_custom_questions');
@@ -304,7 +378,8 @@
         const db = await this.open();
         await new Promise((resolve, reject) => {
           const tx = db.transaction(this.storeName, 'readwrite');
-          tx.objectStore(this.storeName).delete(this.key);
+          tx.objectStore(this.storeName).delete(this.keyV2);
+          tx.objectStore(this.storeName).delete(this.keyLegacy);
           tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error);
         });
@@ -312,7 +387,10 @@
       } catch (e) {
         console.warn('IndexedDB clear error:', e);
       }
-      try { localStorage.removeItem('garden_gold_custom_questions'); } catch (_) {}
+      try {
+        localStorage.removeItem('garden_gold_quiz_bank_v2');
+        localStorage.removeItem('garden_gold_custom_questions');
+      } catch (_) {}
     }
   };
 
@@ -324,49 +402,231 @@
       .replace(/"/g, '&quot;');
   }
 
-  function updateQuestionsCountUI(isCustom = false) {
+  function shuffleArrayFisherYates(arr) {
+    const copy = [...arr];
+    for (let i = copy.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = copy[i];
+      copy[i] = copy[j];
+      copy[j] = tmp;
+    }
+    return copy;
+  }
+
+  function getBlockById(id) {
+    return quizBank.blocks.find(b => b.id === id) || quizBank.blocks[0] || null;
+  }
+
+  function getSelectedBlock() {
+    let blk = quizBank.blocks.find(b => b.id === qmSelectedBlockId);
+    if (!blk && quizBank.blocks.length > 0) {
+      blk = quizBank.blocks[0];
+      qmSelectedBlockId = blk.id;
+    }
+    return blk || null;
+  }
+
+  function getActiveExamConfig() {
+    if (quizBank.activeBlockId === ALL_BLOCKS_ID) {
+      const allPool = [];
+      quizBank.blocks.forEach(b => {
+        if (Array.isArray(b.questions)) {
+          b.questions.forEach(q => allPool.push(q));
+        }
+      });
+      const limit = Math.max(0, parseInt(quizBank.mixLimit, 10) || 0);
+      const shuffle = quizBank.mixShuffle !== false;
+      const drawCount = limit > 0 ? Math.min(limit, allPool.length) : allPool.length;
+      return {
+        isMix: true,
+        name: 'Mistura Geral (Todos os Blocos)',
+        pool: allPool,
+        limit,
+        shuffle,
+        drawCount
+      };
+    }
+
+    const activeBlk = getBlockById(quizBank.activeBlockId);
+    if (!activeBlk) {
+      return { isMix: false, name: 'Sem bloco', pool: [], limit: 0, shuffle: true, drawCount: 0 };
+    }
+    const pool = Array.isArray(activeBlk.questions) ? activeBlk.questions : [];
+    const limit = Math.max(0, parseInt(activeBlk.questionLimit, 10) || 0);
+    const shuffle = activeBlk.shuffleQuestions !== false;
+    const drawCount = limit > 0 ? Math.min(limit, pool.length) : pool.length;
+    return {
+      isMix: false,
+      block: activeBlk,
+      name: activeBlk.name,
+      pool,
+      limit,
+      shuffle,
+      drawCount
+    };
+  }
+
+  function buildExamSessionQuestions() {
+    const cfg = getActiveExamConfig();
+    if (!cfg.pool || cfg.pool.length === 0) {
+      questions = [];
+      return questions;
+    }
+    const ordered = cfg.shuffle ? shuffleArrayFisherYates(cfg.pool) : [...cfg.pool];
+    questions = (cfg.limit > 0 && cfg.limit < ordered.length)
+      ? ordered.slice(0, cfg.limit)
+      : ordered;
+    return questions;
+  }
+
+  function updateQuestionsCountUI(isCustom = isUsingCustomBank) {
     isUsingCustomBank = isCustom;
-    if (questions.length === 0) {
-      quizTotalCount.textContent = 'Nenhuma questão cadastrada. Use o botão ✏️ no topo para adicionar questões.';
+    const cfg = getActiveExamConfig();
+    const selectedBlk = getSelectedBlock();
+
+    if (cfg.pool.length === 0) {
+      quizTotalCount.textContent = `Bloco "${cfg.name}" está vazio. Use o botão ✏️ no topo para adicionar questões.`;
       quizTotalCount.style.color = 'var(--warning)';
     } else {
-      quizTotalCount.textContent = isCustom
-        ? `Total de questões disponíveis: ${questions.length} (Banco Personalizado)`
-        : `Total de questões disponíveis: ${questions.length}`;
-      quizTotalCount.style.color = isCustom ? 'var(--primary)' : 'var(--text-muted)';
+      quizTotalCount.textContent = `${cfg.name} • ${cfg.drawCount} ${cfg.drawCount === 1 ? 'questão' : 'questões'}`;
+      quizTotalCount.style.color = 'var(--text-muted)';
     }
+
     if (qmCountBadge) {
-      qmCountBadge.textContent = String(questions.length);
+      qmCountBadge.textContent = String(selectedBlk && selectedBlk.questions ? selectedBlk.questions.length : 0);
     }
     if (btnRestoreDefaultQuestions) {
       btnRestoreDefaultQuestions.style.display = isCustom ? 'inline-flex' : 'none';
     }
   }
 
+  // --- Sincronização do Banco de Questões e Blocos na Nuvem (Supabase) ---
+  const CloudQuizSync = {
+    async saveBank(bankObj) {
+      if (!supabase) return { ok: false, reason: 'Banco em nuvem não configurado' };
+      try {
+        const payload = {
+          candidate_name: SYSTEM_BANK_MARKER,
+          score: -1,
+          total: -1,
+          percentage: -1,
+          answers: bankObj,
+          created_at: new Date().toISOString()
+        };
+        const { data, error } = await supabase
+          .from('avaliacoes')
+          .insert([payload])
+          .select('id');
+
+        if (error) throw error;
+
+        if (data && data[0] && data[0].id !== undefined) {
+          await supabase
+            .from('avaliacoes')
+            .delete()
+            .eq('candidate_name', SYSTEM_BANK_MARKER)
+            .neq('id', data[0].id);
+        }
+        return { ok: true };
+      } catch (err) {
+        console.warn('Falha ao sincronizar banco de questões no Supabase:', err);
+        return { ok: false, reason: err.message || 'Erro de conexão' };
+      }
+    },
+    async loadBank() {
+      if (!supabase) return null;
+      try {
+        const { data, error } = await supabase
+          .from('avaliacoes')
+          .select('answers, created_at')
+          .eq('candidate_name', SYSTEM_BANK_MARKER)
+          .order('created_at', { ascending: false })
+          .limit(1);
+
+        if (error) throw error;
+        if (data && data.length > 0 && data[0].answers && Array.isArray(data[0].answers.blocks) && data[0].answers.blocks.length > 0) {
+          return data[0].answers;
+        }
+      } catch (err) {
+        console.warn('Falha ao carregar banco de questões da nuvem:', err);
+      }
+      return null;
+    },
+    async clearBank() {
+      if (!supabase) return;
+      try {
+        await supabase
+          .from('avaliacoes')
+          .delete()
+          .eq('candidate_name', SYSTEM_BANK_MARKER);
+      } catch (err) {
+        console.warn('Falha ao limpar banco na nuvem:', err);
+      }
+    }
+  };
+
   async function loadQuestions(ignoreCustom = false) {
     if (!ignoreCustom) {
-      const savedCustom = await QuestionDB.load();
-      if (Array.isArray(savedCustom)) {
-        questions = savedCustom;
+      // 1. Tenta sempre buscar a versão mais recente da nuvem (Supabase) para sincronizar todos os tablets e PCs
+      const cloudBank = await CloudQuizSync.loadBank();
+      if (cloudBank && Array.isArray(cloudBank.blocks) && cloudBank.blocks.length > 0) {
+        quizBank = cloudBank;
+        if (quizBank.activeBlockId !== ALL_BLOCKS_ID && !quizBank.blocks.some(b => b.id === quizBank.activeBlockId)) {
+          quizBank.activeBlockId = quizBank.blocks[0].id;
+        }
+        qmSelectedBlockId = quizBank.activeBlockId === ALL_BLOCKS_ID ? quizBank.blocks[0].id : quizBank.activeBlockId;
+        await QuestionDB.saveBank(quizBank); // Atualiza cache local offline
+        buildExamSessionQuestions();
+        updateQuestionsCountUI(true);
+        return;
+      }
+
+      // 2. Fallback offline: carrega do IndexedDB / localStorage local
+      const savedBank = await QuestionDB.loadBank();
+      if (savedBank && Array.isArray(savedBank.blocks) && savedBank.blocks.length > 0) {
+        quizBank = savedBank;
+        if (quizBank.activeBlockId !== ALL_BLOCKS_ID && !quizBank.blocks.some(b => b.id === quizBank.activeBlockId)) {
+          quizBank.activeBlockId = quizBank.blocks[0].id;
+        }
+        qmSelectedBlockId = quizBank.activeBlockId === ALL_BLOCKS_ID ? quizBank.blocks[0].id : quizBank.activeBlockId;
+        buildExamSessionQuestions();
         updateQuestionsCountUI(true);
         return;
       }
     }
 
+    let defaultQuestions = [];
     try {
       const response = await fetch('questions.json?t=' + Date.now());
       if (!response.ok) throw new Error('Falha ao carregar JSON');
       const data = await response.json();
       if (Array.isArray(data)) {
-        questions = data;
+        defaultQuestions = data;
       }
     } catch (err) {
       console.warn('Usando fallback window.QUIZ_QUESTIONS:', err);
       if (window.QUIZ_QUESTIONS && Array.isArray(window.QUIZ_QUESTIONS)) {
-        questions = window.QUIZ_QUESTIONS;
+        defaultQuestions = window.QUIZ_QUESTIONS;
       }
     }
 
+    quizBank = {
+      version: 2,
+      activeBlockId: 'blk_default',
+      mixLimit: 12,
+      mixShuffle: true,
+      blocks: [
+        {
+          id: 'blk_default',
+          name: 'Avaliação Padrão (Anatomia)',
+          questionLimit: 12,
+          shuffleQuestions: true,
+          questions: defaultQuestions
+        }
+      ]
+    };
+    qmSelectedBlockId = 'blk_default';
+    buildExamSessionQuestions();
     updateQuestionsCountUI(false);
   }
 
@@ -541,26 +801,180 @@
     importStatusMsg.className = `import-status ${isError ? 'error' : 'success'}`;
   }
 
-  async function persistQuestionsAndRefresh(statusMessage) {
-    await QuestionDB.save(questions);
+  async function persistBankAndRefresh(statusMessage, shouldResetParticipant = true) {
+    await QuestionDB.saveBank(quizBank);
+    buildExamSessionQuestions();
     updateQuestionsCountUI(true);
+    renderQmBlocksUI();
     renderQmQuestionsList();
-    resetForNewParticipant();
-    if (statusMessage) {
-      showImportStatus(statusMessage, false);
+    if (shouldResetParticipant) {
+      resetForNewParticipant();
     }
+
+    if (statusMessage) {
+      showImportStatus(`${statusMessage} Sincronizando na nuvem...`, false);
+    }
+
+    const cloudRes = await CloudQuizSync.saveBank(quizBank);
+    if (cloudRes.ok) {
+      if (statusMessage) {
+        showImportStatus(`${statusMessage} ☁️ Salvo na nuvem (todos os tablets receberão ao atualizar).`, false);
+      }
+    } else if (statusMessage) {
+      showImportStatus(`${statusMessage} ⚠️ Salvo apenas neste aparelho (nuvem indisponível: ${cloudRes.reason}).`, true);
+    }
+  }
+
+  function renderBlockSelectOptions(selectEl, includeAllMix = false, selectedValue = null) {
+    if (!selectEl) return;
+    selectEl.innerHTML = '';
+
+    quizBank.blocks.forEach(blk => {
+      const opt = document.createElement('option');
+      opt.value = blk.id;
+      const count = Array.isArray(blk.questions) ? blk.questions.length : 0;
+      opt.textContent = `${blk.name} (${count} ${count === 1 ? 'questão' : 'questões'})`;
+      selectEl.appendChild(opt);
+    });
+
+    if (includeAllMix) {
+      const totalAll = quizBank.blocks.reduce((sum, b) => sum + (b.questions ? b.questions.length : 0), 0);
+      const mixOpt = document.createElement('option');
+      mixOpt.value = ALL_BLOCKS_ID;
+      mixOpt.textContent = `🔀 Misturar Todos os Blocos (${totalAll} questões no total)`;
+      selectEl.appendChild(mixOpt);
+    }
+
+    if (selectedValue !== null) {
+      selectEl.value = selectedValue;
+    }
+  }
+
+  function renderQmBlocksUI() {
+    const selectedBlk = getSelectedBlock();
+    const selectedId = selectedBlk ? selectedBlk.id : '';
+
+    // Atualiza todos os dropdowns de bloco
+    renderBlockSelectOptions(qmActiveExamSelect, true, quizBank.activeBlockId);
+    renderBlockSelectOptions(qmEditorBlockSelect, false, selectedId);
+    renderBlockSelectOptions(qmListBlockSelect, false, selectedId);
+    renderBlockSelectOptions(qmJsonBlockSelect, false, selectedId);
+
+    // Sincroniza controles de limite e sorteio da prova ativa
+    const cfg = getActiveExamConfig();
+    if (qmActiveLimit) qmActiveLimit.value = String(cfg.limit);
+    if (qmActiveShuffle) qmActiveShuffle.checked = cfg.shuffle;
+
+    if (qmActiveSummary) {
+      if (cfg.pool.length === 0) {
+        qmActiveSummary.style.background = 'rgba(245, 158, 11, 0.12)';
+        qmActiveSummary.style.borderColor = 'rgba(245, 158, 11, 0.4)';
+        qmActiveSummary.style.color = 'var(--warning)';
+        qmActiveSummary.textContent = `⚠️ "${cfg.name}" ainda não tem questões cadastradas. Adicione questões na aba "➕ Nova Questão".`;
+      } else {
+        qmActiveSummary.style.background = 'rgba(16, 185, 129, 0.12)';
+        qmActiveSummary.style.borderColor = 'rgba(16, 185, 129, 0.35)';
+        qmActiveSummary.style.color = 'var(--success)';
+        const orderTxt = cfg.shuffle ? 'em ordem aleatória (sem repetir para o mesmo aluno)' : 'em ordem fixa';
+        const limitTxt = (cfg.limit > 0 && cfg.limit < cfg.pool.length)
+          ? `sorteando ${cfg.drawCount} de ${cfg.pool.length} questões`
+          : `aplicando todas as ${cfg.pool.length} questões disponíveis`;
+        qmActiveSummary.textContent = `✅ Ativo no tablet: ${cfg.name} — ${limitTxt} ${orderTxt}.`;
+      }
+    }
+
+    // Renderiza lista de blocos cadastrados
+    if (!qmBlocksList) return;
+    qmBlocksList.innerHTML = '';
+
+    quizBank.blocks.forEach(blk => {
+      const isActive = quizBank.activeBlockId === blk.id;
+      const qCount = Array.isArray(blk.questions) ? blk.questions.length : 0;
+      const limitLabel = blk.questionLimit > 0 ? `Limite: ${blk.questionLimit}` : 'Sem limite (todas)';
+      const orderLabel = blk.shuffleQuestions !== false ? 'Aleatório' : 'Ordem fixa';
+
+      const card = document.createElement('div');
+      card.className = `qm-block-card ${isActive ? 'is-active' : ''}`;
+      card.innerHTML = `
+        <div class="qm-question-card-info">
+          <div class="qm-question-card-title">
+            📁 ${escapeHtml(blk.name)}
+            ${isActive ? '<span class="qm-block-badge">Ativa no Tablet</span>' : ''}
+          </div>
+          <div class="qm-question-card-meta">
+            <span><strong>${qCount}</strong> ${qCount === 1 ? 'questão' : 'questões'}</span>
+            <span>• ${limitLabel}</span>
+            <span>• ${orderLabel}</span>
+          </div>
+        </div>
+        <div class="qm-question-card-actions">
+          ${!isActive ? '<button type="button" class="btn btn-primary btn-sm qm-blk-activate">✓ Ativar</button>' : ''}
+          <button type="button" class="btn btn-secondary btn-sm qm-blk-add">➕ Questões</button>
+          <button type="button" class="btn btn-secondary btn-sm qm-blk-rename" title="Renomear bloco">✏️</button>
+          ${quizBank.blocks.length > 1 ? '<button type="button" class="btn btn-secondary btn-sm qm-blk-delete" title="Excluir bloco" style="color: var(--danger); border-color: rgba(239, 68, 68, 0.35);">🗑️</button>' : ''}
+        </div>
+      `;
+
+      const activateBtn = card.querySelector('.qm-blk-activate');
+      if (activateBtn) {
+        activateBtn.addEventListener('click', async () => {
+          quizBank.activeBlockId = blk.id;
+          qmSelectedBlockId = blk.id;
+          playSuccessSound();
+          await persistBankAndRefresh(`✓ Prova ativa alterada para "${blk.name}".`);
+        });
+      }
+
+      card.querySelector('.qm-blk-add').addEventListener('click', () => {
+        qmSelectedBlockId = blk.id;
+        resetQmEditorForm();
+        renderQmBlocksUI();
+        renderQmQuestionsList();
+        updateQuestionsCountUI(isUsingCustomBank);
+        switchQmTab('editor');
+      });
+
+      card.querySelector('.qm-blk-rename').addEventListener('click', async () => {
+        const newName = prompt('Novo nome para este bloco:', blk.name);
+        if (!newName || !newName.trim()) return;
+        blk.name = newName.trim();
+        playSuccessSound();
+        await persistBankAndRefresh(`✓ Bloco renomeado para "${blk.name}".`, false);
+      });
+
+      const deleteBtn = card.querySelector('.qm-blk-delete');
+      if (deleteBtn) {
+        deleteBtn.addEventListener('click', async () => {
+          if (!confirm(`Excluir o bloco "${blk.name}" e todas as suas ${qCount} questões?`)) return;
+          quizBank.blocks = quizBank.blocks.filter(b => b.id !== blk.id);
+          if (quizBank.activeBlockId === blk.id) {
+            quizBank.activeBlockId = quizBank.blocks[0].id;
+          }
+          if (qmSelectedBlockId === blk.id) {
+            qmSelectedBlockId = quizBank.blocks[0].id;
+            resetQmEditorForm();
+          }
+          playClickSound();
+          await persistBankAndRefresh(`✓ Bloco "${blk.name}" excluído.`);
+        });
+      }
+
+      qmBlocksList.appendChild(card);
+    });
   }
 
   function switchQmTab(tabName) {
     qmTabs.forEach(t => t.classList.toggle('active', t.dataset.tab === tabName));
     qmPanels.forEach(p => p.classList.toggle('active', p.id === `qm-panel-${tabName}`));
-    if (tabName === 'list') {
+    if (tabName === 'blocks') {
+      renderQmBlocksUI();
+    } else if (tabName === 'list') {
       renderQmQuestionsList();
     }
   }
 
-  // --- Compressão Inteligente de Imagens Enviadas ---
-  function compressImageFile(file, maxDimension = 1000, quality = 0.82) {
+  // --- Compressão Inteligente de Imagens Enviadas (otimizada para sincronização em nuvem) ---
+  function compressImageFile(file, maxDimension = 850, quality = 0.74) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
       reader.onload = (e) => {
@@ -585,15 +999,12 @@
           canvas.width = width;
           canvas.height = height;
           const ctx = canvas.getContext('2d');
-          const isPng = file.type === 'image/png';
-          if (!isPng) {
-            ctx.fillStyle = '#ffffff';
-            ctx.fillRect(0, 0, width, height);
-          }
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, width, height);
           ctx.drawImage(img, 0, 0, width, height);
-          const outType = isPng ? 'image/png' : 'image/jpeg';
           try {
-            resolve(canvas.toDataURL(outType, quality));
+            // JPEG garante tamanho super compacto (~35-80KB) para sincronizar 27+ fotos rapidamente na nuvem
+            resolve(canvas.toDataURL('image/jpeg', quality));
           } catch (_) {
             resolve(dataUrl);
           }
@@ -704,7 +1115,7 @@
     if (qmQuestionText) qmQuestionText.value = '';
     if (qmExplanation) qmExplanation.value = '';
     if (qmTabEditor) qmTabEditor.textContent = '➕ Nova Questão';
-    if (btnQmSaveQuestion) btnQmSaveQuestion.textContent = '💾 Salvar Questão';
+    if (btnQmSaveQuestion) btnQmSaveQuestion.textContent = '💾 Salvar Questão no Bloco';
     if (btnQmCancelEdit) btnQmCancelEdit.style.display = 'none';
 
     renderQmImagesPreview();
@@ -712,8 +1123,9 @@
   }
 
   function loadQuestionIntoEditor(index) {
-    const q = questions[index];
-    if (!q) return;
+    const blk = getSelectedBlock();
+    if (!blk || !blk.questions || !blk.questions[index]) return;
+    const q = blk.questions[index];
 
     qmEditingIndex = index;
     qmDraftImages = Array.isArray(q.images)
@@ -747,12 +1159,19 @@
     if (!qmQuestionsList) return;
     qmQuestionsList.innerHTML = '';
 
-    if (questions.length === 0) {
-      qmQuestionsList.innerHTML = '<div class="qm-empty-hint" style="padding: 28px;">Nenhuma questão cadastrada ainda. Clique em "Adicionar Nova Questão" para começar.</div>';
+    const blk = getSelectedBlock();
+    const list = blk && Array.isArray(blk.questions) ? blk.questions : [];
+
+    if (qmCountBadge) {
+      qmCountBadge.textContent = String(list.length);
+    }
+
+    if (list.length === 0) {
+      qmQuestionsList.innerHTML = `<div class="qm-empty-hint" style="padding: 28px;">Nenhuma questão cadastrada no bloco "${escapeHtml(blk ? blk.name : '')}". Clique em "Adicionar Questão Neste Bloco" para começar.</div>`;
       return;
     }
 
-    questions.forEach((q, idx) => {
+    list.forEach((q, idx) => {
       const card = document.createElement('div');
       card.className = 'qm-question-card';
       const correctLetter = OPTION_LETTERS[q.correctIndex] || 'A';
@@ -777,7 +1196,7 @@
         </div>
         <div class="qm-question-card-actions">
           <button type="button" class="btn btn-secondary btn-sm qm-btn-up" title="Mover para cima" ${idx === 0 ? 'disabled' : ''}>↑</button>
-          <button type="button" class="btn btn-secondary btn-sm qm-btn-down" title="Mover para baixo" ${idx === questions.length - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" class="btn btn-secondary btn-sm qm-btn-down" title="Mover para baixo" ${idx === list.length - 1 ? 'disabled' : ''}>↓</button>
           <button type="button" class="btn btn-secondary btn-sm qm-btn-edit">✏️ Editar</button>
           <button type="button" class="btn btn-secondary btn-sm qm-btn-delete" style="color: var(--danger); border-color: rgba(239, 68, 68, 0.35);">🗑️</button>
         </div>
@@ -785,18 +1204,18 @@
 
       card.querySelector('.qm-btn-up').addEventListener('click', async () => {
         if (idx <= 0) return;
-        const temp = questions[idx - 1];
-        questions[idx - 1] = questions[idx];
-        questions[idx] = temp;
-        await persistQuestionsAndRefresh();
+        const temp = list[idx - 1];
+        list[idx - 1] = list[idx];
+        list[idx] = temp;
+        await persistBankAndRefresh(null, false);
       });
 
       card.querySelector('.qm-btn-down').addEventListener('click', async () => {
-        if (idx >= questions.length - 1) return;
-        const temp = questions[idx + 1];
-        questions[idx + 1] = questions[idx];
-        questions[idx] = temp;
-        await persistQuestionsAndRefresh();
+        if (idx >= list.length - 1) return;
+        const temp = list[idx + 1];
+        list[idx + 1] = list[idx];
+        list[idx] = temp;
+        await persistBankAndRefresh(null, false);
       });
 
       card.querySelector('.qm-btn-edit').addEventListener('click', () => {
@@ -804,11 +1223,11 @@
       });
 
       card.querySelector('.qm-btn-delete').addEventListener('click', async () => {
-        if (!confirm(`Deseja realmente excluir a questão #${idx + 1}?`)) return;
-        questions.splice(idx, 1);
+        if (!confirm(`Deseja realmente excluir a questão #${idx + 1} do bloco "${blk.name}"?`)) return;
+        list.splice(idx, 1);
         if (qmEditingIndex === idx) resetQmEditorForm();
         playClickSound();
-        await persistQuestionsAndRefresh(`✓ Questão #${idx + 1} excluída. Total atual: ${questions.length}.`);
+        await persistBankAndRefresh(`✓ Questão #${idx + 1} excluída de "${blk.name}". Total no bloco: ${list.length}.`);
       });
 
       qmQuestionsList.appendChild(card);
@@ -817,6 +1236,9 @@
 
   async function handleSaveManualQuestion() {
     syncDraftOptionsFromDom();
+    const blk = getSelectedBlock();
+    if (!blk) return;
+
     const qText = (qmQuestionText.value || '').trim();
     const cleanOptions = qmDraftOptions.map(o => o.trim());
 
@@ -840,7 +1262,7 @@
     }
 
     const questionObj = {
-      id: qmEditingIndex !== null && questions[qmEditingIndex] ? questions[qmEditingIndex].id : (Date.now()),
+      id: qmEditingIndex !== null && blk.questions[qmEditingIndex] ? blk.questions[qmEditingIndex].id : (Date.now()),
       question: qText,
       images: qmDraftImages.map((img, i) => ({
         src: img.src,
@@ -853,35 +1275,73 @@
 
     const wasEditing = qmEditingIndex !== null;
     if (wasEditing) {
-      questions[qmEditingIndex] = questionObj;
+      blk.questions[qmEditingIndex] = questionObj;
     } else {
-      questions.push(questionObj);
+      blk.questions.push(questionObj);
     }
 
     playSuccessSound();
     const msg = wasEditing
-      ? `✓ Questão #${qmEditingIndex + 1} atualizada com sucesso!`
-      : `✓ Questão #${questions.length} adicionada com sucesso! Você já pode cadastrar a próxima.`;
+      ? `✓ Questão #${qmEditingIndex + 1} atualizada em "${blk.name}"!`
+      : `✓ Questão #${blk.questions.length} adicionada em "${blk.name}"! Já pode cadastrar a próxima.`;
 
     resetQmEditorForm();
-    await persistQuestionsAndRefresh(msg);
+    await persistBankAndRefresh(msg);
   }
 
   async function handleImportRawText(rawText) {
     try {
+      // Verifica primeiro se é um Backup Completo de Todos os Blocos (v2)
+      const trimmed = (rawText || '').replace(/^\uFEFF/, '').trim();
+      let maybeBackup = null;
+      try {
+        maybeBackup = JSON.parse(trimmed);
+      } catch (_) {}
+
+      if (maybeBackup && !Array.isArray(maybeBackup) && Array.isArray(maybeBackup.blocks) && maybeBackup.blocks.length > 0) {
+        const validBlocks = maybeBackup.blocks
+          .filter(b => b && typeof b === 'object' && b.name && Array.isArray(b.questions))
+          .map((b, idx) => ({
+            id: b.id || `blk_${Date.now()}_${idx}`,
+            name: String(b.name).trim(),
+            questionLimit: Math.max(0, parseInt(b.questionLimit, 10) || 0),
+            shuffleQuestions: b.shuffleQuestions !== false,
+            questions: b.questions
+          }));
+
+        if (validBlocks.length > 0) {
+          quizBank = {
+            version: 2,
+            activeBlockId: maybeBackup.activeBlockId || validBlocks[0].id,
+            mixLimit: Math.max(0, parseInt(maybeBackup.mixLimit, 10) || 12),
+            mixShuffle: maybeBackup.mixShuffle !== false,
+            blocks: validBlocks
+          };
+          qmSelectedBlockId = validBlocks[0].id;
+          playSuccessSound();
+          await persistBankAndRefresh(`✓ Backup completo restaurado com ${validBlocks.length} bloco(s)!`);
+          if (jsonPasteInput) jsonPasteInput.value = '';
+          return;
+        }
+      }
+
+      // Caso contrário, importa lista de questões para o bloco selecionado
+      const blk = getSelectedBlock();
+      if (!blk) throw new Error('Nenhum bloco selecionado.');
+
       const normalized = parseAndNormalizeQuestions(rawText);
       const selectedModeEl = document.querySelector('input[name="qm-import-mode"]:checked');
       const importMode = selectedModeEl ? selectedModeEl.value : 'replace';
 
       if (importMode === 'append') {
-        questions = questions.concat(normalized);
+        blk.questions = blk.questions.concat(normalized);
       } else {
-        questions = normalized;
+        blk.questions = normalized;
       }
 
       playSuccessSound();
       const actionLabel = importMode === 'append' ? 'adicionada(s)' : 'importada(s)';
-      await persistQuestionsAndRefresh(`✓ ${normalized.length} questão(ões) ${actionLabel} com sucesso! Total no banco: ${questions.length}.`);
+      await persistBankAndRefresh(`✓ ${normalized.length} questão(ões) ${actionLabel} no bloco "${blk.name}"! Total no bloco: ${blk.questions.length}.`);
       if (jsonPasteInput) jsonPasteInput.value = '';
     } catch (err) {
       playErrorSound();
@@ -903,7 +1363,8 @@
   }
 
   function downloadTemplateJson() {
-    const sample = questions.length > 0 ? questions : [
+    const blk = getSelectedBlock();
+    const list = blk && Array.isArray(blk.questions) && blk.questions.length > 0 ? blk.questions : [
       {
         id: 1,
         question: "Exemplo de pergunta aqui?",
@@ -918,15 +1379,30 @@
         explanation: "Explicação opcional sobre a resposta correta."
       }
     ];
-    const blob = new Blob([JSON.stringify(sample, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const safeBlockName = (blk ? blk.name : 'modelo').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+    const blob = new Blob([JSON.stringify(list, null, 2)], { type: 'application/json;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', 'modelo_questoes_garden_gold.json');
+    link.setAttribute('download', `questoes_${safeBlockName}.json`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
+  }
+
+  function downloadFullBackupJson() {
+    const blob = new Blob([JSON.stringify(quizBank, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', `backup_completo_blocos_garden_gold_${Date.now()}.json`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    playSuccessSound();
+    showImportStatus(`✓ Backup completo exportado (${quizBank.blocks.length} bloco(s) com imagens e configurações).`, false);
   }
 
   function tryEnableFullscreen() {
@@ -953,8 +1429,11 @@
       return;
     }
 
+    // Realiza um sorteio novo (sem repetir questões) respeitando o bloco ativo e o limite configurado
+    buildExamSessionQuestions();
+
     if (questions.length === 0) {
-      alert('Ainda não há questões cadastradas em questions.json. Adicione as questões para iniciar!');
+      alert('Ainda não há questões cadastradas no bloco ativo. Use o botão ✏️ no topo para adicionar questões!');
       return;
     }
 
@@ -980,12 +1459,17 @@
   function renderQuestion(index) {
     if (!questions || questions.length === 0) return;
     const q = questions[index];
+    const cfg = getActiveExamConfig();
 
     questionBadge.textContent = `Questão ${index + 1} de ${questions.length}`;
     const progressPercent = ((index + 1) / questions.length) * 100;
     progressFill.style.width = `${progressPercent}%`;
 
-    questionText.textContent = q.question;
+    // Se estiver em modo aleatório, remove numeração fixa antiga do início do enunciado (ex: "7. ") para não confundir o aluno
+    const displayQuestionText = cfg.shuffle
+      ? String(q.question || '').replace(/^\s*\d+[\.\)\-]\s+/, '')
+      : String(q.question || '');
+    questionText.textContent = displayQuestionText;
 
     renderImages(q.images);
     renderOptions(q, index);
@@ -1254,16 +1738,17 @@
     adminTableBody.innerHTML = '<tr><td colspan="5" style="text-align:center; padding: 24px;">Carregando registros...</td></tr>';
     let data = [];
 
-    // Tenta buscar da nuvem primeiro
+    // Tenta buscar da nuvem primeiro (filtrando o registro interno de configuração do banco de questões)
     if (supabase) {
       try {
         const { data: cloudData, error } = await supabase
           .from('avaliacoes')
           .select('*')
+          .neq('candidate_name', SYSTEM_BANK_MARKER)
           .order('created_at', { ascending: false });
 
         if (!error && cloudData) {
-          data = cloudData;
+          data = cloudData.filter(item => item.candidate_name !== SYSTEM_BANK_MARKER);
         }
       } catch (e) {
         console.warn('Falha ao carregar do Supabase:', e);
@@ -1272,7 +1757,8 @@
 
     // Se a nuvem falhou ou não está configurada, usa o histórico local do tablet
     if (!data || data.length === 0) {
-      data = JSON.parse(localStorage.getItem('garden_gold_evaluations') || '[]');
+      data = JSON.parse(localStorage.getItem('garden_gold_evaluations') || '[]')
+        .filter(item => item.candidate_name !== SYSTEM_BANK_MARKER);
     }
 
     allEvaluationsCache = data;
@@ -1738,6 +2224,7 @@
   }
 
   function restartCurrentQuiz() {
+    buildExamSessionQuestions();
     currentIndex = 0;
     userAnswers = {};
     resultScreen.classList.remove('active');
@@ -1921,15 +2408,15 @@
       }
     });
 
-    // Gerenciador e Editor de Questões (Manual + Imagens + JSON)
+    // Gerenciador de Blocos, Provas e Questões (Manual + Imagens + JSON + Nuvem)
     if (btnImportJson && importModal) {
-      btnImportJson.addEventListener('click', () => {
-        const pin = prompt('Digite a senha de Administrador para gerenciar as questões:');
+      btnImportJson.addEventListener('click', async () => {
+        const pin = prompt('Digite a senha de Administrador para gerenciar as provas e questões:');
         const expectedPin = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.adminPin) ? window.SUPABASE_CONFIG.adminPin : '951233';
         if (pin !== expectedPin) {
           if (pin !== null && pin !== '') {
             playErrorSound();
-            alert('Senha incorreta. Acesso ao editor de questões bloqueado.');
+            alert('Senha incorreta. Acesso ao gerenciador de questões bloqueado.');
           }
           return;
         }
@@ -1939,14 +2426,129 @@
           importStatusMsg.textContent = '';
         }
         if (jsonPasteInput) jsonPasteInput.value = '';
+        importModal.classList.add('active');
+
+        // Atualiza da nuvem ao abrir para garantir sincronização entre PC e tablets
+        const latestCloud = await CloudQuizSync.loadBank();
+        if (latestCloud && Array.isArray(latestCloud.blocks) && latestCloud.blocks.length > 0) {
+          quizBank = latestCloud;
+          if (quizBank.activeBlockId !== ALL_BLOCKS_ID && !quizBank.blocks.some(b => b.id === quizBank.activeBlockId)) {
+            quizBank.activeBlockId = quizBank.blocks[0].id;
+          }
+          if (!quizBank.blocks.some(b => b.id === qmSelectedBlockId)) {
+            qmSelectedBlockId = quizBank.activeBlockId === ALL_BLOCKS_ID ? quizBank.blocks[0].id : quizBank.activeBlockId;
+          }
+          await QuestionDB.saveBank(quizBank);
+          buildExamSessionQuestions();
+          updateQuestionsCountUI(true);
+        }
+
         if (qmEditingIndex === null) {
           renderQmImagesPreview();
           renderQmOptionsEditor();
         }
+        renderQmBlocksUI();
         renderQmQuestionsList();
-        switchQmTab('editor');
-        importModal.classList.add('active');
+        switchQmTab('blocks');
       });
+    }
+
+    // Controles de Blocos / Prova Ativa / Limite / Ordem Aleatória
+    if (qmActiveExamSelect) {
+      qmActiveExamSelect.addEventListener('change', async (e) => {
+        quizBank.activeBlockId = e.target.value;
+        if (quizBank.activeBlockId !== ALL_BLOCKS_ID) {
+          qmSelectedBlockId = quizBank.activeBlockId;
+        }
+        playClickSound();
+        const cfg = getActiveExamConfig();
+        await persistBankAndRefresh(`✓ Prova ativa alterada para "${cfg.name}".`);
+      });
+    }
+
+    if (qmActiveLimit) {
+      qmActiveLimit.addEventListener('change', async (e) => {
+        const val = Math.max(0, parseInt(e.target.value, 10) || 0);
+        e.target.value = String(val);
+        if (quizBank.activeBlockId === ALL_BLOCKS_ID) {
+          quizBank.mixLimit = val;
+        } else {
+          const activeBlk = getBlockById(quizBank.activeBlockId);
+          if (activeBlk) activeBlk.questionLimit = val;
+        }
+        playClickSound();
+        await persistBankAndRefresh(`✓ Limite atualizado para ${val === 0 ? 'todas as questões' : val + ' questões por aluno'}.`);
+      });
+    }
+
+    if (qmActiveShuffle) {
+      qmActiveShuffle.addEventListener('change', async (e) => {
+        const checked = !!e.target.checked;
+        if (quizBank.activeBlockId === ALL_BLOCKS_ID) {
+          quizBank.mixShuffle = checked;
+        } else {
+          const activeBlk = getBlockById(quizBank.activeBlockId);
+          if (activeBlk) activeBlk.shuffleQuestions = checked;
+        }
+        playClickSound();
+        await persistBankAndRefresh(`✓ Ordem das questões: ${checked ? 'Aleatória (sem repetição)' : 'Fixa'}.`);
+      });
+    }
+
+    if (btnQmCreateBlock && qmNewBlockName) {
+      const createNewBlock = async () => {
+        const name = (qmNewBlockName.value || '').trim();
+        if (!name) {
+          playErrorSound();
+          showImportStatus('✕ Digite o nome do novo bloco (ex: Avaliação de Dezembro).', true);
+          qmNewBlockName.focus();
+          return;
+        }
+        const newId = `blk_${Date.now()}`;
+        quizBank.blocks.push({
+          id: newId,
+          name,
+          questionLimit: 12,
+          shuffleQuestions: true,
+          questions: []
+        });
+        qmSelectedBlockId = newId;
+        qmNewBlockName.value = '';
+        resetQmEditorForm();
+        playSuccessSound();
+        await persistBankAndRefresh(`✓ Bloco "${name}" criado! Clique em "➕ Questões" para cadastrar as perguntas dele.`, false);
+      };
+
+      btnQmCreateBlock.addEventListener('click', createNewBlock);
+      qmNewBlockName.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          createNewBlock();
+        }
+      });
+    }
+
+    // Sincronização dos seletores de bloco nas abas Editor, Lista e JSON
+    function handleSelectBlockChange(newBlockId) {
+      qmSelectedBlockId = newBlockId;
+      resetQmEditorForm();
+      renderQmBlocksUI();
+      renderQmQuestionsList();
+      updateQuestionsCountUI(isUsingCustomBank);
+    }
+
+    if (qmEditorBlockSelect) {
+      qmEditorBlockSelect.addEventListener('change', (e) => handleSelectBlockChange(e.target.value));
+    }
+    if (qmListBlockSelect) {
+      qmListBlockSelect.addEventListener('change', (e) => handleSelectBlockChange(e.target.value));
+    }
+    if (qmJsonBlockSelect) {
+      qmJsonBlockSelect.addEventListener('change', (e) => handleSelectBlockChange(e.target.value));
+    }
+
+    if (btnExportFullBackup) {
+      btnExportFullBackup.addEventListener('click', downloadFullBackupJson);
     }
 
     qmTabs.forEach(tabBtn => {
@@ -2024,11 +2626,13 @@
 
     if (btnQmClearAll) {
       btnQmClearAll.addEventListener('click', async () => {
-        if (!confirm('Tem certeza que deseja apagar TODAS as questões cadastradas para começar uma nova prova do zero?')) return;
-        questions = [];
+        const blk = getSelectedBlock();
+        if (!blk) return;
+        if (!confirm(`Tem certeza que deseja apagar TODAS as questões do bloco "${blk.name}"?`)) return;
+        blk.questions = [];
         resetQmEditorForm();
         playClickSound();
-        await persistQuestionsAndRefresh('✓ Lista limpa! Agora você pode adicionar suas novas questões uma a uma.');
+        await persistBankAndRefresh(`✓ Bloco "${blk.name}" limpo! Agora você pode adicionar suas novas questões.`);
       });
     }
 
@@ -2093,14 +2697,16 @@
 
     if (btnRestoreDefaultQuestions) {
       btnRestoreDefaultQuestions.addEventListener('click', async () => {
-        if (!confirm('Restaurar as 12 questões padrão de Anatomia e Cinesiologia?')) return;
+        if (!confirm('Restaurar as 12 questões padrão de Anatomia e Cinesiologia em todos os aparelhos?')) return;
+        await CloudQuizSync.clearBank();
         await QuestionDB.clear();
         await loadQuestions(true);
         resetQmEditorForm();
+        renderQmBlocksUI();
         renderQmQuestionsList();
         resetForNewParticipant();
         playSuccessSound();
-        showImportStatus(`✓ Questões padrão restauradas (${questions.length} questões).`, false);
+        showImportStatus(`✓ Questões padrão restauradas na nuvem e neste aparelho (${questions.length} questões).`, false);
       });
     }
   }
