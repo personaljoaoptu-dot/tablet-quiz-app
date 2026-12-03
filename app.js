@@ -644,28 +644,57 @@
       return `${CLOUD_MEDIA_REF_PREFIX}${mediaId}`;
     },
 
-    async downloadMedia(mediaId) {
+    async downloadMedia(mediaId, onProgress) {
       const cached = await QuestionDB.getMedia(mediaId);
       if (cached) return cached;
       if (!supabase) return null;
 
       try {
-        const { data, error } = await supabase
+        // 1. Busca primeiro o bloco 0 (pequeno, ~320KB) para saber o total de partes sem sobrecarregar o celular
+        const { data: firstRows, error: firstErr } = await supabase
           .from('avaliacoes')
           .select('score, total, answers')
-          .like('candidate_name', `${SYSTEM_MEDIA_PREFIX}${mediaId}:%`)
-          .order('score', { ascending: true });
+          .eq('candidate_name', `${SYSTEM_MEDIA_PREFIX}${mediaId}:0`)
+          .order('id', { ascending: false })
+          .limit(1);
 
-        if (error || !data || data.length === 0) return null;
+        if (firstErr || !firstRows || firstRows.length === 0) return null;
+        const firstRow = firstRows[0];
+        if (!firstRow.answers || typeof firstRow.answers.chunk !== 'string') return null;
 
+        const expectedTotal = Math.max(1, parseInt(firstRow.total, 10) || 1);
         const chunkMap = new Map();
-        let expectedTotal = data[0].total || data.length;
-        data.forEach(row => {
-          if (row && row.answers && typeof row.answers.chunk === 'string') {
-            chunkMap.set(row.score, row.answers.chunk);
-            if (row.total > expectedTotal) expectedTotal = row.total;
+        chunkMap.set(0, firstRow.answers.chunk);
+
+        // 2. Se houver mais partes (ex: GIF animado grande), baixa em lotes pequenos paralelos (4 por vez)
+        if (expectedTotal > 1) {
+          const remainingIndices = [];
+          for (let i = 1; i < expectedTotal; i++) remainingIndices.push(i);
+
+          const batchSize = 4;
+          for (let b = 0; b < remainingIndices.length; b += batchSize) {
+            const batch = remainingIndices.slice(b, b + batchSize);
+            if (onProgress) {
+              const doneSoFar = Math.min(expectedTotal, chunkMap.size);
+              onProgress(`Baixando mídia/GIF (${doneSoFar}/${expectedTotal})...`);
+            }
+            const batchResults = await Promise.all(batch.map(async (idx) => {
+              const { data: rows, error: err } = await supabase
+                .from('avaliacoes')
+                .select('score, answers')
+                .eq('candidate_name', `${SYSTEM_MEDIA_PREFIX}${mediaId}:${idx}`)
+                .order('id', { ascending: false })
+                .limit(1);
+              if (!err && rows && rows.length > 0 && rows[0].answers && typeof rows[0].answers.chunk === 'string') {
+                return { idx, chunk: rows[0].answers.chunk };
+              }
+              return null;
+            }));
+            batchResults.forEach(res => {
+              if (res) chunkMap.set(res.idx, res.chunk);
+            });
           }
-        });
+        }
 
         let fullStr = '';
         for (let i = 0; i < expectedTotal; i++) {
@@ -683,13 +712,17 @@
       return null;
     },
 
-    async hydrateBankMedia(bankObj) {
+    async hydrateBankMedia(bankObj, options = {}) {
       if (!bankObj || !Array.isArray(bankObj.blocks)) return bankObj;
+      const { onlyActiveBlock = false, onProgress = null } = options;
 
-      // Coleta todos os IDs únicos referenciados (priorizando bloco ativo)
+      // Seleciona quais blocos hidratar agora (no carregamento inicial prioriza só o bloco ativo para ser instantâneo)
+      const targetBlocks = (onlyActiveBlock && bankObj.activeBlockId !== ALL_BLOCKS_ID)
+        ? bankObj.blocks.filter(b => b.id === bankObj.activeBlockId)
+        : bankObj.blocks;
+
       const mediaIds = new Set();
-      const sortedBlocks = [...bankObj.blocks].sort((a, b) => (a.id === bankObj.activeBlockId ? -1 : b.id === bankObj.activeBlockId ? 1 : 0));
-      sortedBlocks.forEach(blk => {
+      targetBlocks.forEach(blk => {
         (blk.questions || []).forEach(q => {
           (q.images || []).forEach(img => {
             const s = typeof img === 'string' ? img : (img && img.src);
@@ -704,11 +737,10 @@
       if (idList.length === 0) return bankObj;
 
       const resolvedMap = new Map();
-      // Baixa em lotes paralelos de 4 para carregar rápido no tablet/celular
-      const batchSize = 4;
+      const batchSize = 3;
       for (let i = 0; i < idList.length; i += batchSize) {
         const batch = idList.slice(i, i + batchSize);
-        const results = await Promise.all(batch.map(id => this.downloadMedia(id)));
+        const results = await Promise.all(batch.map(id => this.downloadMedia(id, onProgress)));
         batch.forEach((id, idx) => {
           if (results[idx]) resolvedMap.set(id, results[idx]);
         });
@@ -793,7 +825,7 @@
       }
     },
 
-    async loadBank() {
+    async loadBank(options = {}) {
       if (!supabase) return null;
       try {
         const { data, error } = await supabase
@@ -805,7 +837,7 @@
 
         if (error) throw error;
         if (data && data.length > 0 && data[0].answers && Array.isArray(data[0].answers.blocks) && data[0].answers.blocks.length > 0) {
-          return await this.hydrateBankMedia(data[0].answers);
+          return await this.hydrateBankMedia(data[0].answers, options);
         }
       } catch (err) {
         console.warn('Falha ao carregar banco de questões da nuvem:', err);
@@ -828,17 +860,40 @@
 
   async function loadQuestions(ignoreCustom = false) {
     if (!ignoreCustom) {
-      // 1. Tenta sempre buscar a versão mais recente da nuvem (Supabase) para sincronizar todos os tablets e PCs
-      const cloudBank = await CloudQuizSync.loadBank();
+      if (btnStartQuiz) {
+        btnStartQuiz.disabled = true;
+        btnStartQuiz.textContent = 'Sincronizando prova...';
+      }
+      if (quizTotalCount) {
+        quizTotalCount.textContent = '☁️ Sincronizando provas e mídias da nuvem...';
+      }
+
+      // 1. Busca sempre a versão mais recente da nuvem (hidratando primeiro o bloco ativo)
+      const cloudBank = await CloudQuizSync.loadBank({
+        onlyActiveBlock: true,
+        onProgress: (txt) => {
+          if (quizTotalCount) quizTotalCount.textContent = `☁️ ${txt}`;
+        }
+      });
+
+      if (btnStartQuiz) {
+        btnStartQuiz.disabled = false;
+        updateModeDisplay();
+      }
+
       if (cloudBank && Array.isArray(cloudBank.blocks) && cloudBank.blocks.length > 0) {
         quizBank = cloudBank;
         if (quizBank.activeBlockId !== ALL_BLOCKS_ID && !quizBank.blocks.some(b => b.id === quizBank.activeBlockId)) {
           quizBank.activeBlockId = quizBank.blocks[0].id;
         }
         qmSelectedBlockId = quizBank.activeBlockId === ALL_BLOCKS_ID ? quizBank.blocks[0].id : quizBank.activeBlockId;
-        await QuestionDB.saveBank(quizBank); // Atualiza cache local offline
+        await QuestionDB.saveBank(quizBank);
         buildExamSessionQuestions();
         updateQuestionsCountUI(true);
+        // Hidrata os demais blocos silenciosamente em segundo plano para cache offline
+        CloudQuizSync.hydrateBankMedia(quizBank, { onlyActiveBlock: false }).then(() => {
+          QuestionDB.saveBank(quizBank);
+        }).catch(() => {});
         return;
       }
 
@@ -1778,8 +1833,9 @@
     images.forEach((imgItem, idx) => {
       const src = typeof imgItem === 'string' ? imgItem : imgItem.src;
       const caption = typeof imgItem === 'object' && imgItem.caption ? imgItem.caption : `Imagem ${idx + 1}`;
+      const isCloudRef = typeof src === 'string' && src.startsWith(CLOUD_MEDIA_REF_PREFIX);
       const isGif = isGifSource(src);
-      const displaySrc = getRenderableMediaUrl(src);
+      const displaySrc = isCloudRef ? '' : getRenderableMediaUrl(src);
 
       const card = document.createElement('div');
       card.className = 'image-card';
@@ -1788,7 +1844,7 @@
       card.innerHTML = `
         <div class="image-wrapper">
           ${isGif ? '<span class="gif-badge">GIF</span>' : ''}
-          <img src="${displaySrc}" alt="${caption}" loading="${isGif ? 'eager' : 'lazy'}" decoding="async">
+          <img src="${displaySrc}" alt="${caption}" loading="eager" decoding="async">
           <div class="zoom-hint">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="white"><path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0 0 16 9.5 6.5 6.5 0 1 0 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
             Ampliar
@@ -1797,7 +1853,30 @@
         ${caption ? `<div class="image-caption">${caption}</div>` : ''}
       `;
 
-      card.addEventListener('click', () => openLightbox(displaySrc, caption));
+      const imgEl = card.querySelector('img');
+      const wrapperEl = card.querySelector('.image-wrapper');
+      let activeLightboxSrc = displaySrc;
+
+      if (isCloudRef) {
+        const mediaId = src.slice(CLOUD_MEDIA_REF_PREFIX.length);
+        CloudQuizSync.downloadMedia(mediaId).then(resolvedDataUrl => {
+          if (resolvedDataUrl && imgEl) {
+            const resolvedUrl = getRenderableMediaUrl(resolvedDataUrl);
+            imgEl.src = resolvedUrl;
+            activeLightboxSrc = resolvedUrl;
+            if (isGifSource(resolvedDataUrl) && wrapperEl && !wrapperEl.querySelector('.gif-badge')) {
+              const badge = document.createElement('span');
+              badge.className = 'gif-badge';
+              badge.textContent = 'GIF';
+              wrapperEl.insertBefore(badge, imgEl);
+            }
+          }
+        });
+      }
+
+      card.addEventListener('click', () => {
+        if (activeLightboxSrc) openLightbox(activeLightboxSrc, caption);
+      });
       imagesContainer.appendChild(card);
     });
   }

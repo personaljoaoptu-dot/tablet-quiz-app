@@ -244,6 +244,13 @@ body.light-theme .header-divider {
   }
   .header-actions {
     gap: 6px;
+    overflow-x: auto;
+    max-width: 65vw;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .header-actions::-webkit-scrollbar {
+    display: none;
   }
 }
 
