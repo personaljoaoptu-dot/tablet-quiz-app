@@ -17,7 +17,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/images/icon-512.png">
   <link rel="manifest" href="/manifest.json">
   <title>Avaliação Garden Gold</title>
-  <link rel="stylesheet" href="styles.css?v=2.7">
+  <link rel="stylesheet" href="styles.css?v=2.8">
   <!-- Supabase JS Client para Banco de Dados na Nuvem -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -41,11 +41,10 @@
         <svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></svg>
       </button>
 
-      <!-- Botão para carregar arquivo customizado se quiser -->
-      <label class="btn-icon" title="Carregar outro arquivo de questões (.json)">
-        <input type="file" id="file-loader" accept=".json" style="display:none">
+      <!-- Botão para importar arquivo de questões (.json) -->
+      <button class="btn-icon" id="btn-import-json" title="Importar arquivo de questões (.json)">
         <svg viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
-      </label>
+      </button>
 
       <!-- Alternar Modo: Treino (com resposta imediata) vs Prova -->
       <button class="mode-pill-btn mode-exam" id="btn-toggle-mode" title="Toque para alternar o modo entre Avaliação e Estudo (Exige Senha Admin)">
@@ -341,6 +340,51 @@
     </div>
   </div>
 
+  <!-- Modal Importar Questões (.json) -->
+  <div class="import-modal" id="import-modal">
+    <div class="detail-modal-container">
+      <div class="detail-header">
+        <h3>📂 Importar Questões (.json)</h3>
+        <button class="btn-icon" id="import-modal-close" title="Fechar">✕</button>
+      </div>
+      <div class="detail-body">
+        <input type="file" id="file-loader" accept=".json,application/json,text/plain,*/*" style="display:none">
+
+        <div class="import-dropzone" id="import-dropzone">
+          <div style="font-size: 32px;">📄</div>
+          <div style="font-weight: 700; font-size: 16px;">Selecionar arquivo .json do dispositivo</div>
+          <div style="font-size: 13px; color: var(--text-muted);">Toque aqui para abrir seus arquivos ou arraste o .json para esta área</div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-choose-json-file" style="margin-top: 6px;">
+            Escolher Arquivo .json
+          </button>
+        </div>
+
+        <div class="import-divider">ou cole o conteúdo JSON abaixo</div>
+
+        <textarea
+          id="json-paste-input"
+          class="import-textarea"
+          placeholder='Cole aqui o texto JSON das questões, ex: [{"question": "...", "options": ["A", "B", "C", "D"], "correctIndex": 0}]'
+        ></textarea>
+
+        <button type="button" class="btn btn-primary" id="btn-import-pasted-json" style="width: 100%; margin-top: 10px;">
+          ✓ Carregar Questões Coladas
+        </button>
+
+        <div class="import-status" id="import-status-msg"></div>
+
+        <div class="import-footer-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-download-template-json">
+            📥 Baixar Modelo (.json)
+          </button>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-restore-default-questions" style="display: none; border-color: rgba(245, 158, 11, 0.5); color: var(--warning);">
+            ↺ Restaurar Questões Padrão
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Modal Lightbox (Para ver a imagem em tela cheia ao tocar) -->
   <div class="lightbox-modal" id="lightbox">
     <div class="lightbox-header">
@@ -355,9 +399,9 @@
   <!-- Bibliotecas Locais para Exportação de Relatórios em PDF (Offline) -->
   <script src="libs/jspdf.umd.min.js"></script>
   <script src="libs/jspdf.plugin.autotable.min.js"></script>
-  <script src="config.js?v=2.7"></script>
-  <script src="questions.js?v=2.7"></script>
-  <script src="app.js?v=2.7"></script>
+  <script src="config.js?v=2.8"></script>
+  <script src="questions.js?v=2.8"></script>
+  <script src="app.js?v=2.8"></script>
   <script>
     // Registro do Service Worker para instalação no Android (PWA)
     if ('serviceWorker' in navigator) {

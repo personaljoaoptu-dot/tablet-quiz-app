@@ -91,6 +91,18 @@
   const btnFullscreen = document.getElementById('btn-fullscreen');
   const fileLoader = document.getElementById('file-loader');
 
+  // Modal de Importação de Questões (.json)
+  const btnImportJson = document.getElementById('btn-import-json');
+  const importModal = document.getElementById('import-modal');
+  const importModalClose = document.getElementById('import-modal-close');
+  const importDropzone = document.getElementById('import-dropzone');
+  const btnChooseJsonFile = document.getElementById('btn-choose-json-file');
+  const jsonPasteInput = document.getElementById('json-paste-input');
+  const btnImportPastedJson = document.getElementById('btn-import-pasted-json');
+  const importStatusMsg = document.getElementById('import-status-msg');
+  const btnDownloadTemplateJson = document.getElementById('btn-download-template-json');
+  const btnRestoreDefaultQuestions = document.getElementById('btn-restore-default-questions');
+
   // Letras das alternativas
   const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
 
@@ -196,7 +208,39 @@
     }
   }
 
-  async function loadQuestions() {
+  function updateQuestionsCountUI(isCustom = false) {
+    if (questions.length === 0) {
+      quizTotalCount.textContent = 'Nenhuma questão cadastrada ainda no arquivo questions.json.';
+      quizTotalCount.style.color = 'var(--warning)';
+    } else {
+      quizTotalCount.textContent = isCustom
+        ? `Total de questões disponíveis: ${questions.length} (Arquivo Importado)`
+        : `Total de questões disponíveis: ${questions.length}`;
+      quizTotalCount.style.color = isCustom ? 'var(--primary)' : 'var(--text-muted)';
+    }
+    if (btnRestoreDefaultQuestions) {
+      btnRestoreDefaultQuestions.style.display = isCustom ? 'inline-flex' : 'none';
+    }
+  }
+
+  async function loadQuestions(ignoreCustom = false) {
+    if (!ignoreCustom) {
+      try {
+        const savedCustom = localStorage.getItem('garden_gold_custom_questions');
+        if (savedCustom) {
+          const parsedCustom = JSON.parse(savedCustom);
+          if (Array.isArray(parsedCustom) && parsedCustom.length > 0) {
+            questions = parsedCustom;
+            updateQuestionsCountUI(true);
+            return;
+          }
+        }
+      } catch (e) {
+        console.warn('Falha ao ler questões salvas localmente:', e);
+        localStorage.removeItem('garden_gold_custom_questions');
+      }
+    }
+
     try {
       const response = await fetch('questions.json?t=' + Date.now());
       if (!response.ok) throw new Error('Falha ao carregar JSON');
@@ -211,13 +255,243 @@
       }
     }
 
-    if (questions.length === 0) {
-      quizTotalCount.textContent = 'Nenhuma questão cadastrada ainda no arquivo questions.json.';
-      quizTotalCount.style.color = 'var(--warning)';
-    } else {
-      quizTotalCount.textContent = `Total de questões disponíveis: ${questions.length}`;
-      quizTotalCount.style.color = 'var(--text-muted)';
+    updateQuestionsCountUI(false);
+  }
+
+  // --- Parser Inteligente e Normalizador de Questões JSON ---
+  function parseAndNormalizeQuestions(rawText) {
+    if (!rawText || !rawText.trim()) {
+      throw new Error('O conteúdo está vazio.');
     }
+
+    // Remove UTF-8 BOM e cercas de código markdown (```json ... ```)
+    let cleaned = rawText.replace(/^\uFEFF/, '').trim();
+    const fenceMatch = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+    if (fenceMatch) {
+      cleaned = fenceMatch[1].trim();
+    }
+
+    let parsed;
+    try {
+      parsed = JSON.parse(cleaned);
+    } catch (err) {
+      throw new Error(`JSON inválido (erro de sintaxe): ${err.message}`);
+    }
+
+    // Aceita tanto array direto quanto objeto contendo array de questões
+    let rawList = null;
+    if (Array.isArray(parsed)) {
+      rawList = parsed;
+    } else if (parsed && typeof parsed === 'object') {
+      const candidateKeys = ['questions', 'questoes', 'questões', 'perguntas', 'items', 'data', 'avaliacao', 'avaliação', 'quiz'];
+      for (const key of candidateKeys) {
+        if (Array.isArray(parsed[key])) {
+          rawList = parsed[key];
+          break;
+        }
+      }
+      if (!rawList) {
+        // Procura qualquer propriedade que seja um array de objetos
+        const firstArray = Object.values(parsed).find(v => Array.isArray(v) && v.length > 0 && typeof v[0] === 'object');
+        if (firstArray) {
+          rawList = firstArray;
+        } else if (parsed.question || parsed.enunciado || parsed.pergunta) {
+          // Objeto único de questão
+          rawList = [parsed];
+        }
+      }
+    }
+
+    if (!Array.isArray(rawList) || rawList.length === 0) {
+      throw new Error('Não foi encontrada uma lista de questões no JSON. Envie um array [...] ou um objeto com a chave "questions" ou "questoes".');
+    }
+
+    const normalized = [];
+    rawList.forEach((item, idx) => {
+      if (!item || typeof item !== 'object') return;
+
+      const qText = item.question || item.enunciado || item.pergunta || item.texto || item.title || item.titulo || item.título;
+      if (!qText || typeof qText !== 'string' || !qText.trim()) return;
+
+      // Extrai alternativas (aceita array de strings, array de objetos ou objeto { A: "...", B: "..." })
+      const rawOptions = item.options || item.alternativas || item.opcoes || item.opções || item.respostas || item.choices;
+      let options = [];
+      let optionKeys = null;
+
+      if (Array.isArray(rawOptions)) {
+        options = rawOptions
+          .map(opt => {
+            if (typeof opt === 'string') return opt.trim();
+            if (opt && typeof opt === 'object') {
+              return String(opt.text || opt.texto || opt.label || opt.valor || opt.value || opt.descricao || opt.descrição || '').trim();
+            }
+            return String(opt || '').trim();
+          })
+          .filter(Boolean);
+      } else if (rawOptions && typeof rawOptions === 'object') {
+        optionKeys = Object.keys(rawOptions);
+        options = optionKeys.map(k => String(rawOptions[k] || '').trim()).filter(Boolean);
+      }
+
+      if (options.length < 2) return;
+
+      // Resolve o índice da resposta correta (aceita número 0-based, letra A/B/C/D ou texto da alternativa)
+      const rawCorrect =
+        item.correctIndex !== undefined ? item.correctIndex :
+        item.correct_index !== undefined ? item.correct_index :
+        item.indiceCorreto !== undefined ? item.indiceCorreto :
+        item.indice_correto !== undefined ? item.indice_correto :
+        item.correta !== undefined ? item.correta :
+        item.gabarito !== undefined ? item.gabarito :
+        item.respostaCorreta !== undefined ? item.respostaCorreta :
+        item.resposta_correta !== undefined ? item.resposta_correta :
+        item.correctAnswer !== undefined ? item.correctAnswer :
+        item.correct !== undefined ? item.correct :
+        item.answer !== undefined ? item.answer :
+        item.resposta;
+
+      let correctIndex = 0;
+      if (typeof rawCorrect === 'number' && Number.isFinite(rawCorrect)) {
+        correctIndex = rawCorrect;
+      } else if (typeof rawCorrect === 'string') {
+        const cleanAns = rawCorrect.trim();
+        if (/^\d+$/.test(cleanAns)) {
+          correctIndex = parseInt(cleanAns, 10);
+        } else {
+          // Tenta letra (A, B, C, D, etc. ou "A)", "Letra B")
+          const letterMatch = cleanAns.match(/^(?:letra\s+)?([A-Fa-f])(?:\)|\.|\s|$)/i);
+          if (letterMatch) {
+            const letterUpper = letterMatch[1].toUpperCase();
+            if (optionKeys) {
+              const keyIdx = optionKeys.findIndex(k => k.trim().toUpperCase() === letterUpper);
+              correctIndex = keyIdx >= 0 ? keyIdx : (letterUpper.charCodeAt(0) - 65);
+            } else {
+              correctIndex = letterUpper.charCodeAt(0) - 65;
+            }
+          } else {
+            // Tenta encontrar pelo texto exato da alternativa
+            const textIdx = options.findIndex(o => o.toLowerCase() === cleanAns.toLowerCase());
+            if (textIdx >= 0) correctIndex = textIdx;
+          }
+        }
+      }
+
+      if (correctIndex < 0 || correctIndex >= options.length) {
+        correctIndex = 0;
+      }
+
+      // Normaliza imagens (opcional)
+      const rawImages = item.images || item.imagens || item.image || item.imagem || item.img || item.fotos || item.foto;
+      let images = [];
+      if (Array.isArray(rawImages)) {
+        images = rawImages
+          .map((img, i) => {
+            if (typeof img === 'string' && img.trim()) {
+              return { src: img.trim(), caption: `Imagem ${i + 1}` };
+            }
+            if (img && typeof img === 'object' && (img.src || img.url)) {
+              return {
+                src: String(img.src || img.url).trim(),
+                caption: img.caption || img.legenda || `Imagem ${i + 1}`
+              };
+            }
+            return null;
+          })
+          .filter(Boolean);
+      } else if (typeof rawImages === 'string' && rawImages.trim()) {
+        images = [{ src: rawImages.trim(), caption: 'Imagem 1' }];
+      } else if (rawImages && typeof rawImages === 'object' && (rawImages.src || rawImages.url)) {
+        images = [{ src: String(rawImages.src || rawImages.url).trim(), caption: rawImages.caption || rawImages.legenda || 'Imagem 1' }];
+      }
+
+      const explanation = item.explanation || item.explicacao || item.explicação || item.justificativa || item.comentario || item.comentário || item.feedback || '';
+
+      normalized.push({
+        id: item.id !== undefined ? item.id : (idx + 1),
+        question: qText.trim(),
+        images,
+        options,
+        correctIndex,
+        explanation: typeof explanation === 'string' ? explanation.trim() : ''
+      });
+    });
+
+    if (normalized.length === 0) {
+      throw new Error('Nenhuma questão válida encontrada. Cada questão precisa ter um enunciado ("question" ou "pergunta") e pelo menos 2 alternativas ("options" ou "alternativas").');
+    }
+
+    return normalized;
+  }
+
+  function showImportStatus(message, isError = false) {
+    if (!importStatusMsg) return;
+    importStatusMsg.textContent = message;
+    importStatusMsg.className = `import-status ${isError ? 'error' : 'success'}`;
+  }
+
+  function handleImportRawText(rawText) {
+    try {
+      const normalized = parseAndNormalizeQuestions(rawText);
+      questions = normalized;
+
+      try {
+        localStorage.setItem('garden_gold_custom_questions', JSON.stringify(normalized));
+      } catch (storageErr) {
+        console.warn('Não foi possível salvar no localStorage (arquivo muito grande):', storageErr);
+      }
+
+      updateQuestionsCountUI(true);
+      resetForNewParticipant();
+      playSuccessSound();
+      showImportStatus(`✓ ${normalized.length} questão(ões) importada(s) com sucesso!`, false);
+
+      setTimeout(() => {
+        if (importModal) importModal.classList.remove('active');
+      }, 900);
+    } catch (err) {
+      playErrorSound();
+      showImportStatus(`✕ ${err.message}`, true);
+    }
+  }
+
+  function handleImportFile(file) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      handleImportRawText(event.target.result);
+    };
+    reader.onerror = () => {
+      playErrorSound();
+      showImportStatus('✕ Não foi possível ler o arquivo selecionado. Tente novamente ou cole o texto JSON.', true);
+    };
+    reader.readAsText(file, 'UTF-8');
+  }
+
+  function downloadTemplateJson() {
+    const sample = questions.length > 0 ? questions : [
+      {
+        id: 1,
+        question: "Exemplo de pergunta aqui?",
+        images: [],
+        options: [
+          "Alternativa A",
+          "Alternativa B",
+          "Alternativa C",
+          "Alternativa D"
+        ],
+        correctIndex: 0,
+        explanation: "Explicação opcional sobre a resposta correta."
+      }
+    ];
+    const blob = new Blob([JSON.stringify(sample, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.setAttribute('href', url);
+    link.setAttribute('download', 'modelo_questoes_garden_gold.json');
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   }
 
   function tryEnableFullscreen() {
@@ -1212,27 +1486,89 @@
       }
     });
 
-    fileLoader.addEventListener('change', (e) => {
-      const file = e.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (event) => {
-        try {
-          const parsed = JSON.parse(event.target.result);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            questions = parsed;
-            quizTotalCount.textContent = `Total de questões carregadas: ${questions.length}`;
-            resetForNewParticipant();
-            alert(`Carregadas ${questions.length} questões com sucesso!`);
-          } else {
-            alert('O arquivo selecionado não contém uma lista válida de questões.');
-          }
-        } catch (err) {
-          alert('Erro ao interpretar o arquivo JSON: ' + err.message);
+    // Importação de Questões (.json)
+    if (btnImportJson && importModal) {
+      btnImportJson.addEventListener('click', () => {
+        if (importStatusMsg) {
+          importStatusMsg.className = 'import-status';
+          importStatusMsg.textContent = '';
         }
-      };
-      reader.readAsText(file);
-    });
+        if (jsonPasteInput) jsonPasteInput.value = '';
+        importModal.classList.add('active');
+      });
+    }
+
+    if (importModalClose && importModal) {
+      importModalClose.addEventListener('click', () => importModal.classList.remove('active'));
+      importModal.addEventListener('click', (e) => {
+        if (e.target === importModal) importModal.classList.remove('active');
+      });
+    }
+
+    if (importDropzone && fileLoader) {
+      importDropzone.addEventListener('click', (e) => {
+        if (e.target !== btnChooseJsonFile) {
+          fileLoader.value = '';
+          fileLoader.click();
+        }
+      });
+
+      importDropzone.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        importDropzone.classList.add('dragover');
+      });
+
+      importDropzone.addEventListener('dragleave', () => {
+        importDropzone.classList.remove('dragover');
+      });
+
+      importDropzone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        importDropzone.classList.remove('dragover');
+        const file = e.dataTransfer && e.dataTransfer.files ? e.dataTransfer.files[0] : null;
+        if (file) handleImportFile(file);
+      });
+    }
+
+    if (btnChooseJsonFile && fileLoader) {
+      btnChooseJsonFile.addEventListener('click', (e) => {
+        e.stopPropagation();
+        fileLoader.value = '';
+        fileLoader.click();
+      });
+    }
+
+    if (fileLoader) {
+      fileLoader.addEventListener('change', (e) => {
+        const file = e.target.files[0];
+        if (!file) return;
+        handleImportFile(file);
+        fileLoader.value = '';
+      });
+    }
+
+    if (btnImportPastedJson && jsonPasteInput) {
+      btnImportPastedJson.addEventListener('click', () => {
+        handleImportRawText(jsonPasteInput.value);
+      });
+    }
+
+    if (btnDownloadTemplateJson) {
+      btnDownloadTemplateJson.addEventListener('click', downloadTemplateJson);
+    }
+
+    if (btnRestoreDefaultQuestions) {
+      btnRestoreDefaultQuestions.addEventListener('click', async () => {
+        localStorage.removeItem('garden_gold_custom_questions');
+        await loadQuestions(true);
+        resetForNewParticipant();
+        playSuccessSound();
+        showImportStatus(`✓ Questões padrão restauradas (${questions.length} questões).`, false);
+        setTimeout(() => {
+          if (importModal) importModal.classList.remove('active');
+        }, 900);
+      });
+    }
   }
 
   if (document.readyState === 'loading') {
