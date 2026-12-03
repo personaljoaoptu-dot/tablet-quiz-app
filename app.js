@@ -32,6 +32,8 @@
   const formStartQuiz = document.getElementById('form-start-quiz');
   const btnStartQuiz = document.getElementById('btn-start-quiz');
   const quizTotalCount = document.getElementById('quiz-total-count');
+  const welcomeBlockName = document.getElementById('welcome-block-name');
+  const welcomeQCount = document.getElementById('welcome-q-count');
   const displayStudentName = document.getElementById('display-student-name');
   const headerModeText = document.getElementById('header-mode-text');
   const resultModeBadge = document.getElementById('result-mode-badge');
@@ -490,6 +492,15 @@
     } else {
       quizTotalCount.textContent = `${cfg.name} • ${cfg.drawCount} ${cfg.drawCount === 1 ? 'questão' : 'questões'}`;
       quizTotalCount.style.color = 'var(--text-muted)';
+    }
+
+    if (welcomeBlockName) {
+      welcomeBlockName.textContent = cfg.name;
+    }
+    if (welcomeQCount) {
+      welcomeQCount.textContent = cfg.pool.length === 0
+        ? 'Sem questões'
+        : `${cfg.drawCount} ${cfg.drawCount === 1 ? 'questão' : 'questões'}`;
     }
 
     if (qmCountBadge) {
