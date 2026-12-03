@@ -17,7 +17,7 @@
   <link rel="icon" type="image/png" sizes="512x512" href="/images/icon-512.png">
   <link rel="manifest" href="/manifest.json">
   <title>Avaliação Garden Gold</title>
-  <link rel="stylesheet" href="styles.css?v=2.8">
+  <link rel="stylesheet" href="styles.css?v=2.9">
   <!-- Supabase JS Client para Banco de Dados na Nuvem -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -41,9 +41,9 @@
         <svg viewBox="0 0 24 24"><path d="M19 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2zM9 17H7v-7h2v7zm4 0h-2V7h2v10zm4 0h-2v-4h2v4z"/></svg>
       </button>
 
-      <!-- Botão para importar arquivo de questões (.json) -->
-      <button class="btn-icon" id="btn-import-json" title="Importar arquivo de questões (.json)">
-        <svg viewBox="0 0 24 24"><path d="M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96zM14 13v4h-4v-4H7l5-5 5 5h-3z"/></svg>
+      <!-- Botão para gerenciar / adicionar questões manualmente ou via .json -->
+      <button class="btn-icon" id="btn-import-json" title="Gerenciar / Adicionar Questões e Imagens">
+        <svg viewBox="0 0 24 24"><path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/></svg>
       </button>
 
       <!-- Alternar Modo: Treino (com resposta imediata) vs Prova -->
@@ -340,46 +340,158 @@
     </div>
   </div>
 
-  <!-- Modal Importar Questões (.json) -->
+  <!-- Modal Gerenciador e Editor de Questões (Manual + Imagens + JSON) -->
   <div class="import-modal" id="import-modal">
-    <div class="detail-modal-container">
+    <div class="detail-modal-container qm-modal-container">
       <div class="detail-header">
-        <h3>📂 Importar Questões (.json)</h3>
+        <h3>📝 Gerenciar Questões</h3>
         <button class="btn-icon" id="import-modal-close" title="Fechar">✕</button>
       </div>
-      <div class="detail-body">
-        <input type="file" id="file-loader" accept=".json,application/json,text/plain,*/*" style="display:none">
 
-        <div class="import-dropzone" id="import-dropzone">
-          <div style="font-size: 32px;">📄</div>
-          <div style="font-weight: 700; font-size: 16px;">Selecionar arquivo .json do dispositivo</div>
-          <div style="font-size: 13px; color: var(--text-muted);">Toque aqui para abrir seus arquivos ou arraste o .json para esta área</div>
-          <button type="button" class="btn btn-primary btn-sm" id="btn-choose-json-file" style="margin-top: 6px;">
-            Escolher Arquivo .json
-          </button>
+      <!-- Abas do Gerenciador -->
+      <div class="qm-tabs">
+        <button type="button" class="qm-tab active" data-tab="editor" id="qm-tab-editor">
+          ➕ Nova Questão
+        </button>
+        <button type="button" class="qm-tab" data-tab="list" id="qm-tab-list">
+          📋 Cadastradas (<span id="qm-count-badge">0</span>)
+        </button>
+        <button type="button" class="qm-tab" data-tab="json" id="qm-tab-json">
+          📂 Importar / Exportar JSON
+        </button>
+      </div>
+
+      <div class="detail-body qm-body">
+        <!-- Mensagem Global de Status -->
+        <div class="import-status" id="import-status-msg" style="margin-top: 0; margin-bottom: 14px;"></div>
+
+        <!-- ABA 1: ADICIONAR / EDITAR QUESTÃO MANUALMENTE -->
+        <div class="qm-panel active" id="qm-panel-editor">
+          <form id="qm-question-form" onsubmit="return false;">
+            <div class="qm-field">
+              <label for="qm-question-text">Enunciado da Pergunta *</label>
+              <textarea
+                id="qm-question-text"
+                class="import-textarea"
+                style="min-height: 78px; font-family: inherit; font-size: 15px;"
+                placeholder="Digite aqui a pergunta completa..."
+                required
+              ></textarea>
+            </div>
+
+            <!-- Imagens da Questão -->
+            <div class="qm-field">
+              <div class="qm-field-header">
+                <label>Imagens da Questão (Opcional — 1 ou mais fotos)</label>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-add-images">
+                  🖼️ Adicionar Imagem(ns)
+                </button>
+              </div>
+              <input type="file" id="qm-image-input" accept="image/*" multiple style="display:none">
+              <div class="qm-images-preview" id="qm-images-preview">
+                <div class="qm-empty-hint">Nenhuma imagem anexada. Toque em "Adicionar Imagem(ns)" para escolher fotos da galeria ou computador.</div>
+              </div>
+            </div>
+
+            <!-- Alternativas -->
+            <div class="qm-field">
+              <div class="qm-field-header">
+                <label>Alternativas * <span style="font-weight: 400; color: var(--text-dim);">(marque a resposta correta)</span></label>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-add-option">
+                  + Alternativa
+                </button>
+              </div>
+              <div class="qm-options-editor" id="qm-options-editor">
+                <!-- Gerado dinamicamente (A, B, C, D...) -->
+              </div>
+            </div>
+
+            <!-- Explicação / Gabarito Comentado -->
+            <div class="qm-field">
+              <label for="qm-explanation">Explicação / Gabarito Comentado (Opcional — exibido no Modo Estudo)</label>
+              <textarea
+                id="qm-explanation"
+                class="import-textarea"
+                style="min-height: 64px; font-family: inherit; font-size: 14px;"
+                placeholder="Justificativa ou explicação da resposta correta..."
+              ></textarea>
+            </div>
+
+            <div class="qm-form-actions">
+              <button type="submit" class="btn btn-primary" id="btn-qm-save-question" style="flex: 1;">
+                💾 Salvar Questão
+              </button>
+              <button type="button" class="btn btn-secondary" id="btn-qm-cancel-edit" style="display: none;">
+                Cancelar Edição
+              </button>
+            </div>
+          </form>
         </div>
 
-        <div class="import-divider">ou cole o conteúdo JSON abaixo</div>
+        <!-- ABA 2: LISTA DE QUESTÕES CADASTRADAS -->
+        <div class="qm-panel" id="qm-panel-list">
+          <div class="qm-list-toolbar">
+            <button type="button" class="btn btn-primary btn-sm" id="btn-qm-new-from-list">
+              ➕ Adicionar Nova Questão
+            </button>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-export-all">
+                📥 Exportar Banco (.json)
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-clear-all" style="border-color: rgba(239, 68, 68, 0.45); color: var(--danger);">
+                🗑️ Limpar Todas
+              </button>
+            </div>
+          </div>
+          <div class="qm-questions-list" id="qm-questions-list">
+            <!-- Lista renderizada via JS -->
+          </div>
+        </div>
 
-        <textarea
-          id="json-paste-input"
-          class="import-textarea"
-          placeholder='Cole aqui o texto JSON das questões, ex: [{"question": "...", "options": ["A", "B", "C", "D"], "correctIndex": 0}]'
-        ></textarea>
+        <!-- ABA 3: IMPORTAR / EXPORTAR JSON -->
+        <div class="qm-panel" id="qm-panel-json">
+          <input type="file" id="file-loader" accept=".json,application/json,text/plain,*/*" style="display:none">
 
-        <button type="button" class="btn btn-primary" id="btn-import-pasted-json" style="width: 100%; margin-top: 10px;">
-          ✓ Carregar Questões Coladas
-        </button>
+          <div class="qm-import-mode-row">
+            <label class="qm-radio-chip">
+              <input type="radio" name="qm-import-mode" value="replace" checked>
+              <span>Substituir questões atuais</span>
+            </label>
+            <label class="qm-radio-chip">
+              <input type="radio" name="qm-import-mode" value="append">
+              <span>Somar às questões atuais</span>
+            </label>
+          </div>
 
-        <div class="import-status" id="import-status-msg"></div>
+          <div class="import-dropzone" id="import-dropzone">
+            <div style="font-size: 30px;">📄</div>
+            <div style="font-weight: 700; font-size: 15px;">Selecionar arquivo .json do dispositivo</div>
+            <div style="font-size: 13px; color: var(--text-muted);">Toque aqui para abrir seus arquivos ou arraste o .json para esta área</div>
+            <button type="button" class="btn btn-primary btn-sm" id="btn-choose-json-file" style="margin-top: 6px;">
+              Escolher Arquivo .json
+            </button>
+          </div>
 
-        <div class="import-footer-actions">
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-download-template-json">
-            📥 Baixar Modelo (.json)
+          <div class="import-divider">ou cole o conteúdo JSON abaixo</div>
+
+          <textarea
+            id="json-paste-input"
+            class="import-textarea"
+            placeholder='Cole aqui o texto JSON das questões, ex: [{"question": "...", "options": ["A", "B", "C", "D"], "correctIndex": 0}]'
+          ></textarea>
+
+          <button type="button" class="btn btn-primary" id="btn-import-pasted-json" style="width: 100%; margin-top: 10px;">
+            ✓ Carregar Questões Coladas
           </button>
-          <button type="button" class="btn btn-secondary btn-sm" id="btn-restore-default-questions" style="display: none; border-color: rgba(245, 158, 11, 0.5); color: var(--warning);">
-            ↺ Restaurar Questões Padrão
-          </button>
+
+          <div class="import-footer-actions">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-download-template-json">
+              📥 Baixar Banco Atual / Modelo (.json)
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-restore-default-questions" style="display: none; border-color: rgba(245, 158, 11, 0.5); color: var(--warning);">
+              ↺ Restaurar 12 Questões Padrão
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -399,9 +511,9 @@
   <!-- Bibliotecas Locais para Exportação de Relatórios em PDF (Offline) -->
   <script src="libs/jspdf.umd.min.js"></script>
   <script src="libs/jspdf.plugin.autotable.min.js"></script>
-  <script src="config.js?v=2.8"></script>
-  <script src="questions.js?v=2.8"></script>
-  <script src="app.js?v=2.8"></script>
+  <script src="config.js?v=2.9"></script>
+  <script src="questions.js?v=2.9"></script>
+  <script src="app.js?v=2.9"></script>
   <script>
     // Registro do Service Worker para instalação no Android (PWA)
     if ('serviceWorker' in navigator) {

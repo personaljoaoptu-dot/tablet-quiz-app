@@ -3,7 +3,7 @@
  * Habilita instalação PWA (WebAPK) no Android Chrome e suporte offline
  */
 
-const CACHE_NAME = 'garden-gold-v3.4';
+const CACHE_NAME = 'garden-gold-v3.5';
 const ASSETS_TO_CACHE = [
   '/',
   '/favicon.ico',

@@ -91,7 +91,7 @@
   const btnFullscreen = document.getElementById('btn-fullscreen');
   const fileLoader = document.getElementById('file-loader');
 
-  // Modal de Importação de Questões (.json)
+  // Modal Gerenciador e Editor de Questões (Manual + Imagens + JSON)
   const btnImportJson = document.getElementById('btn-import-json');
   const importModal = document.getElementById('import-modal');
   const importModalClose = document.getElementById('import-modal-close');
@@ -102,6 +102,33 @@
   const importStatusMsg = document.getElementById('import-status-msg');
   const btnDownloadTemplateJson = document.getElementById('btn-download-template-json');
   const btnRestoreDefaultQuestions = document.getElementById('btn-restore-default-questions');
+
+  // Elementos do Editor Manual de Questões
+  const qmTabs = document.querySelectorAll('.qm-tab');
+  const qmPanels = document.querySelectorAll('.qm-panel');
+  const qmTabEditor = document.getElementById('qm-tab-editor');
+  const qmCountBadge = document.getElementById('qm-count-badge');
+  const qmQuestionForm = document.getElementById('qm-question-form');
+  const qmQuestionText = document.getElementById('qm-question-text');
+  const btnQmAddImages = document.getElementById('btn-qm-add-images');
+  const qmImageInput = document.getElementById('qm-image-input');
+  const qmImagesPreview = document.getElementById('qm-images-preview');
+  const btnQmAddOption = document.getElementById('btn-qm-add-option');
+  const qmOptionsEditor = document.getElementById('qm-options-editor');
+  const qmExplanation = document.getElementById('qm-explanation');
+  const btnQmSaveQuestion = document.getElementById('btn-qm-save-question');
+  const btnQmCancelEdit = document.getElementById('btn-qm-cancel-edit');
+  const qmQuestionsList = document.getElementById('qm-questions-list');
+  const btnQmNewFromList = document.getElementById('btn-qm-new-from-list');
+  const btnQmExportAll = document.getElementById('btn-qm-export-all');
+  const btnQmClearAll = document.getElementById('btn-qm-clear-all');
+
+  // Estado do Editor Manual
+  let isUsingCustomBank = false;
+  let qmEditingIndex = null;
+  let qmDraftImages = [];
+  let qmDraftOptions = ['', '', '', ''];
+  let qmDraftCorrectIndex = 0;
 
   // Letras das alternativas
   const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
@@ -208,15 +235,108 @@
     }
   }
 
+  // --- Armazenamento Persistente de Alta Capacidade (IndexedDB + fallback localStorage) ---
+  const QuestionDB = {
+    dbName: 'GardenGoldQuizDB',
+    storeName: 'settings',
+    key: 'custom_questions',
+    open() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) return reject(new Error('IndexedDB indisponível'));
+        const req = indexedDB.open(this.dbName, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(this.storeName)) {
+            db.createObjectStore(this.storeName);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    },
+    async save(list) {
+      try {
+        const db = await this.open();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(this.storeName, 'readwrite');
+          tx.objectStore(this.storeName).put(list, this.key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      } catch (e) {
+        console.warn('IndexedDB save fallback:', e);
+      }
+      // Também espelha no localStorage se couber (remove se exceder cota para evitar dados obsoletos)
+      try {
+        localStorage.setItem('garden_gold_custom_questions', JSON.stringify(list));
+      } catch (e) {
+        try { localStorage.removeItem('garden_gold_custom_questions'); } catch (_) {}
+      }
+    },
+    async load() {
+      try {
+        const db = await this.open();
+        const data = await new Promise((resolve, reject) => {
+          const tx = db.transaction(this.storeName, 'readonly');
+          const req = tx.objectStore(this.storeName).get(this.key);
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => reject(req.error);
+        });
+        db.close();
+        if (Array.isArray(data)) return data;
+      } catch (e) {
+        console.warn('IndexedDB load fallback:', e);
+      }
+      try {
+        const saved = localStorage.getItem('garden_gold_custom_questions');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) return parsed;
+        }
+      } catch (e) {
+        localStorage.removeItem('garden_gold_custom_questions');
+      }
+      return null;
+    },
+    async clear() {
+      try {
+        const db = await this.open();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(this.storeName, 'readwrite');
+          tx.objectStore(this.storeName).delete(this.key);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      } catch (e) {
+        console.warn('IndexedDB clear error:', e);
+      }
+      try { localStorage.removeItem('garden_gold_custom_questions'); } catch (_) {}
+    }
+  };
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
   function updateQuestionsCountUI(isCustom = false) {
+    isUsingCustomBank = isCustom;
     if (questions.length === 0) {
-      quizTotalCount.textContent = 'Nenhuma questão cadastrada ainda no arquivo questions.json.';
+      quizTotalCount.textContent = 'Nenhuma questão cadastrada. Use o botão ✏️ no topo para adicionar questões.';
       quizTotalCount.style.color = 'var(--warning)';
     } else {
       quizTotalCount.textContent = isCustom
-        ? `Total de questões disponíveis: ${questions.length} (Arquivo Importado)`
+        ? `Total de questões disponíveis: ${questions.length} (Banco Personalizado)`
         : `Total de questões disponíveis: ${questions.length}`;
       quizTotalCount.style.color = isCustom ? 'var(--primary)' : 'var(--text-muted)';
+    }
+    if (qmCountBadge) {
+      qmCountBadge.textContent = String(questions.length);
     }
     if (btnRestoreDefaultQuestions) {
       btnRestoreDefaultQuestions.style.display = isCustom ? 'inline-flex' : 'none';
@@ -225,19 +345,11 @@
 
   async function loadQuestions(ignoreCustom = false) {
     if (!ignoreCustom) {
-      try {
-        const savedCustom = localStorage.getItem('garden_gold_custom_questions');
-        if (savedCustom) {
-          const parsedCustom = JSON.parse(savedCustom);
-          if (Array.isArray(parsedCustom) && parsedCustom.length > 0) {
-            questions = parsedCustom;
-            updateQuestionsCountUI(true);
-            return;
-          }
-        }
-      } catch (e) {
-        console.warn('Falha ao ler questões salvas localmente:', e);
-        localStorage.removeItem('garden_gold_custom_questions');
+      const savedCustom = await QuestionDB.load();
+      if (Array.isArray(savedCustom)) {
+        questions = savedCustom;
+        updateQuestionsCountUI(true);
+        return;
       }
     }
 
@@ -429,25 +541,348 @@
     importStatusMsg.className = `import-status ${isError ? 'error' : 'success'}`;
   }
 
-  function handleImportRawText(rawText) {
-    try {
-      const normalized = parseAndNormalizeQuestions(rawText);
-      questions = normalized;
+  async function persistQuestionsAndRefresh(statusMessage) {
+    await QuestionDB.save(questions);
+    updateQuestionsCountUI(true);
+    renderQmQuestionsList();
+    resetForNewParticipant();
+    if (statusMessage) {
+      showImportStatus(statusMessage, false);
+    }
+  }
 
-      try {
-        localStorage.setItem('garden_gold_custom_questions', JSON.stringify(normalized));
-      } catch (storageErr) {
-        console.warn('Não foi possível salvar no localStorage (arquivo muito grande):', storageErr);
+  function switchQmTab(tabName) {
+    qmTabs.forEach(t => t.classList.toggle('active', t.dataset.tab === tabName));
+    qmPanels.forEach(p => p.classList.toggle('active', p.id === `qm-panel-${tabName}`));
+    if (tabName === 'list') {
+      renderQmQuestionsList();
+    }
+  }
+
+  // --- Compressão Inteligente de Imagens Enviadas ---
+  function compressImageFile(file, maxDimension = 1000, quality = 0.82) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const dataUrl = e.target.result;
+        if (file.type === 'image/svg+xml') {
+          resolve(dataUrl);
+          return;
+        }
+        const img = new Image();
+        img.onload = () => {
+          let { width, height } = img;
+          if (width > maxDimension || height > maxDimension) {
+            if (width >= height) {
+              height = Math.round((height * maxDimension) / width);
+              width = maxDimension;
+            } else {
+              width = Math.round((width * maxDimension) / height);
+              height = maxDimension;
+            }
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          const isPng = file.type === 'image/png';
+          if (!isPng) {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, width, height);
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const outType = isPng ? 'image/png' : 'image/jpeg';
+          try {
+            resolve(canvas.toDataURL(outType, quality));
+          } catch (_) {
+            resolve(dataUrl);
+          }
+        };
+        img.onerror = () => resolve(dataUrl);
+        img.src = dataUrl;
+      };
+      reader.onerror = () => reject(new Error('Falha ao ler imagem'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function renderQmImagesPreview() {
+    if (!qmImagesPreview) return;
+    qmImagesPreview.innerHTML = '';
+
+    if (qmDraftImages.length === 0) {
+      qmImagesPreview.innerHTML = '<div class="qm-empty-hint">Nenhuma imagem anexada. Toque em "Adicionar Imagem(ns)" para escolher fotos da galeria ou computador.</div>';
+      return;
+    }
+
+    qmDraftImages.forEach((imgObj, idx) => {
+      const card = document.createElement('div');
+      card.className = 'qm-image-item';
+      card.innerHTML = `
+        <img src="${imgObj.src}" alt="Prévia ${idx + 1}" class="qm-image-thumb">
+        <button type="button" class="qm-image-remove" title="Remover imagem">✕</button>
+        <input type="text" class="qm-image-caption-input" placeholder="Legenda opcional..." value="${escapeHtml(imgObj.caption || '')}">
+      `;
+
+      card.querySelector('.qm-image-remove').addEventListener('click', () => {
+        qmDraftImages.splice(idx, 1);
+        renderQmImagesPreview();
+      });
+
+      card.querySelector('.qm-image-caption-input').addEventListener('input', (e) => {
+        qmDraftImages[idx].caption = e.target.value;
+      });
+
+      qmImagesPreview.appendChild(card);
+    });
+  }
+
+  function syncDraftOptionsFromDom() {
+    if (!qmOptionsEditor) return;
+    const inputs = qmOptionsEditor.querySelectorAll('.qm-option-input');
+    if (inputs.length > 0) {
+      qmDraftOptions = Array.from(inputs).map(inp => inp.value);
+    }
+  }
+
+  function renderQmOptionsEditor() {
+    if (!qmOptionsEditor) return;
+    qmOptionsEditor.innerHTML = '';
+
+    qmDraftOptions.forEach((optVal, idx) => {
+      const letter = OPTION_LETTERS[idx] || String.fromCharCode(65 + idx);
+      const isCorrect = idx === qmDraftCorrectIndex;
+
+      const row = document.createElement('div');
+      row.className = `qm-option-row ${isCorrect ? 'is-correct' : ''}`;
+      row.innerHTML = `
+        <button type="button" class="qm-option-correct-btn" title="Marcar alternativa ${letter} como correta">
+          ${isCorrect ? `✓ ${letter} Correta` : `${letter} Marcar`}
+        </button>
+        <input type="text" class="qm-option-input" placeholder="Texto da alternativa ${letter}..." value="${escapeHtml(optVal)}">
+        ${qmDraftOptions.length > 2 ? '<button type="button" class="qm-option-remove" title="Remover alternativa">✕</button>' : ''}
+      `;
+
+      row.querySelector('.qm-option-correct-btn').addEventListener('click', () => {
+        syncDraftOptionsFromDom();
+        qmDraftCorrectIndex = idx;
+        renderQmOptionsEditor();
+      });
+
+      row.querySelector('.qm-option-input').addEventListener('input', (e) => {
+        qmDraftOptions[idx] = e.target.value;
+      });
+
+      const removeBtn = row.querySelector('.qm-option-remove');
+      if (removeBtn) {
+        removeBtn.addEventListener('click', () => {
+          syncDraftOptionsFromDom();
+          qmDraftOptions.splice(idx, 1);
+          if (qmDraftCorrectIndex >= qmDraftOptions.length) {
+            qmDraftCorrectIndex = qmDraftOptions.length - 1;
+          } else if (qmDraftCorrectIndex > idx) {
+            qmDraftCorrectIndex--;
+          }
+          renderQmOptionsEditor();
+        });
       }
 
-      updateQuestionsCountUI(true);
-      resetForNewParticipant();
-      playSuccessSound();
-      showImportStatus(`✓ ${normalized.length} questão(ões) importada(s) com sucesso!`, false);
+      qmOptionsEditor.appendChild(row);
+    });
 
-      setTimeout(() => {
-        if (importModal) importModal.classList.remove('active');
-      }, 900);
+    if (btnQmAddOption) {
+      btnQmAddOption.disabled = qmDraftOptions.length >= 6;
+    }
+  }
+
+  function resetQmEditorForm() {
+    qmEditingIndex = null;
+    qmDraftImages = [];
+    qmDraftOptions = ['', '', '', ''];
+    qmDraftCorrectIndex = 0;
+
+    if (qmQuestionText) qmQuestionText.value = '';
+    if (qmExplanation) qmExplanation.value = '';
+    if (qmTabEditor) qmTabEditor.textContent = '➕ Nova Questão';
+    if (btnQmSaveQuestion) btnQmSaveQuestion.textContent = '💾 Salvar Questão';
+    if (btnQmCancelEdit) btnQmCancelEdit.style.display = 'none';
+
+    renderQmImagesPreview();
+    renderQmOptionsEditor();
+  }
+
+  function loadQuestionIntoEditor(index) {
+    const q = questions[index];
+    if (!q) return;
+
+    qmEditingIndex = index;
+    qmDraftImages = Array.isArray(q.images)
+      ? q.images.map((img, i) => (typeof img === 'string'
+          ? { src: img, caption: `Imagem ${i + 1}` }
+          : { src: img.src, caption: img.caption || '' }))
+      : [];
+    qmDraftOptions = Array.isArray(q.options) && q.options.length >= 2
+      ? [...q.options]
+      : ['', '', '', ''];
+    qmDraftCorrectIndex = typeof q.correctIndex === 'number' && q.correctIndex >= 0 && q.correctIndex < qmDraftOptions.length
+      ? q.correctIndex
+      : 0;
+
+    if (qmQuestionText) qmQuestionText.value = q.question || '';
+    if (qmExplanation) qmExplanation.value = q.explanation || '';
+    if (qmTabEditor) qmTabEditor.textContent = `✏️ Editando #${index + 1}`;
+    if (btnQmSaveQuestion) btnQmSaveQuestion.textContent = `💾 Salvar Alterações (#${index + 1})`;
+    if (btnQmCancelEdit) btnQmCancelEdit.style.display = 'inline-flex';
+
+    renderQmImagesPreview();
+    renderQmOptionsEditor();
+    switchQmTab('editor');
+    if (importStatusMsg) {
+      importStatusMsg.className = 'import-status';
+      importStatusMsg.textContent = '';
+    }
+  }
+
+  function renderQmQuestionsList() {
+    if (!qmQuestionsList) return;
+    qmQuestionsList.innerHTML = '';
+
+    if (questions.length === 0) {
+      qmQuestionsList.innerHTML = '<div class="qm-empty-hint" style="padding: 28px;">Nenhuma questão cadastrada ainda. Clique em "Adicionar Nova Questão" para começar.</div>';
+      return;
+    }
+
+    questions.forEach((q, idx) => {
+      const card = document.createElement('div');
+      card.className = 'qm-question-card';
+      const correctLetter = OPTION_LETTERS[q.correctIndex] || 'A';
+      const imgCount = Array.isArray(q.images) ? q.images.length : 0;
+
+      const thumbsHtml = imgCount > 0
+        ? `<div class="qm-mini-thumbs">${q.images.slice(0, 4).map(img => {
+            const src = typeof img === 'string' ? img : img.src;
+            return `<img src="${src}" alt="Miniatura">`;
+          }).join('')}</div>`
+        : '';
+
+      card.innerHTML = `
+        <div class="qm-question-card-info">
+          <div class="qm-question-card-title">#${idx + 1} — ${escapeHtml(q.question)}</div>
+          <div class="qm-question-card-meta">
+            <span>Gabarito: <strong style="color: var(--success);">${correctLetter}</strong></span>
+            <span>• ${q.options ? q.options.length : 0} alternativas</span>
+            <span>• ${imgCount > 0 ? `🖼️ ${imgCount} imagem(ns)` : 'Sem imagem'}</span>
+          </div>
+          ${thumbsHtml}
+        </div>
+        <div class="qm-question-card-actions">
+          <button type="button" class="btn btn-secondary btn-sm qm-btn-up" title="Mover para cima" ${idx === 0 ? 'disabled' : ''}>↑</button>
+          <button type="button" class="btn btn-secondary btn-sm qm-btn-down" title="Mover para baixo" ${idx === questions.length - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" class="btn btn-secondary btn-sm qm-btn-edit">✏️ Editar</button>
+          <button type="button" class="btn btn-secondary btn-sm qm-btn-delete" style="color: var(--danger); border-color: rgba(239, 68, 68, 0.35);">🗑️</button>
+        </div>
+      `;
+
+      card.querySelector('.qm-btn-up').addEventListener('click', async () => {
+        if (idx <= 0) return;
+        const temp = questions[idx - 1];
+        questions[idx - 1] = questions[idx];
+        questions[idx] = temp;
+        await persistQuestionsAndRefresh();
+      });
+
+      card.querySelector('.qm-btn-down').addEventListener('click', async () => {
+        if (idx >= questions.length - 1) return;
+        const temp = questions[idx + 1];
+        questions[idx + 1] = questions[idx];
+        questions[idx] = temp;
+        await persistQuestionsAndRefresh();
+      });
+
+      card.querySelector('.qm-btn-edit').addEventListener('click', () => {
+        loadQuestionIntoEditor(idx);
+      });
+
+      card.querySelector('.qm-btn-delete').addEventListener('click', async () => {
+        if (!confirm(`Deseja realmente excluir a questão #${idx + 1}?`)) return;
+        questions.splice(idx, 1);
+        if (qmEditingIndex === idx) resetQmEditorForm();
+        playClickSound();
+        await persistQuestionsAndRefresh(`✓ Questão #${idx + 1} excluída. Total atual: ${questions.length}.`);
+      });
+
+      qmQuestionsList.appendChild(card);
+    });
+  }
+
+  async function handleSaveManualQuestion() {
+    syncDraftOptionsFromDom();
+    const qText = (qmQuestionText.value || '').trim();
+    const cleanOptions = qmDraftOptions.map(o => o.trim());
+
+    if (!qText) {
+      playErrorSound();
+      showImportStatus('✕ Digite o enunciado da pergunta.', true);
+      qmQuestionText.focus();
+      return;
+    }
+
+    if (cleanOptions.some(o => !o)) {
+      playErrorSound();
+      showImportStatus('✕ Preencha todas as alternativas (ou remova as que estiverem vazias).', true);
+      return;
+    }
+
+    if (cleanOptions.length < 2) {
+      playErrorSound();
+      showImportStatus('✕ A questão precisa ter pelo menos 2 alternativas.', true);
+      return;
+    }
+
+    const questionObj = {
+      id: qmEditingIndex !== null && questions[qmEditingIndex] ? questions[qmEditingIndex].id : (Date.now()),
+      question: qText,
+      images: qmDraftImages.map((img, i) => ({
+        src: img.src,
+        caption: (img.caption || '').trim() || `Figura ${i + 1}`
+      })),
+      options: cleanOptions,
+      correctIndex: qmDraftCorrectIndex,
+      explanation: (qmExplanation.value || '').trim()
+    };
+
+    const wasEditing = qmEditingIndex !== null;
+    if (wasEditing) {
+      questions[qmEditingIndex] = questionObj;
+    } else {
+      questions.push(questionObj);
+    }
+
+    playSuccessSound();
+    const msg = wasEditing
+      ? `✓ Questão #${qmEditingIndex + 1} atualizada com sucesso!`
+      : `✓ Questão #${questions.length} adicionada com sucesso! Você já pode cadastrar a próxima.`;
+
+    resetQmEditorForm();
+    await persistQuestionsAndRefresh(msg);
+  }
+
+  async function handleImportRawText(rawText) {
+    try {
+      const normalized = parseAndNormalizeQuestions(rawText);
+      const selectedModeEl = document.querySelector('input[name="qm-import-mode"]:checked');
+      const importMode = selectedModeEl ? selectedModeEl.value : 'replace';
+
+      if (importMode === 'append') {
+        questions = questions.concat(normalized);
+      } else {
+        questions = normalized;
+      }
+
+      playSuccessSound();
+      const actionLabel = importMode === 'append' ? 'adicionada(s)' : 'importada(s)';
+      await persistQuestionsAndRefresh(`✓ ${normalized.length} questão(ões) ${actionLabel} com sucesso! Total no banco: ${questions.length}.`);
+      if (jsonPasteInput) jsonPasteInput.value = '';
     } catch (err) {
       playErrorSound();
       showImportStatus(`✕ ${err.message}`, true);
@@ -1486,15 +1921,114 @@
       }
     });
 
-    // Importação de Questões (.json)
+    // Gerenciador e Editor de Questões (Manual + Imagens + JSON)
     if (btnImportJson && importModal) {
       btnImportJson.addEventListener('click', () => {
+        const pin = prompt('Digite a senha de Administrador para gerenciar as questões:');
+        const expectedPin = (window.SUPABASE_CONFIG && window.SUPABASE_CONFIG.adminPin) ? window.SUPABASE_CONFIG.adminPin : '951233';
+        if (pin !== expectedPin) {
+          if (pin !== null && pin !== '') {
+            playErrorSound();
+            alert('Senha incorreta. Acesso ao editor de questões bloqueado.');
+          }
+          return;
+        }
+
         if (importStatusMsg) {
           importStatusMsg.className = 'import-status';
           importStatusMsg.textContent = '';
         }
         if (jsonPasteInput) jsonPasteInput.value = '';
+        if (qmEditingIndex === null) {
+          renderQmImagesPreview();
+          renderQmOptionsEditor();
+        }
+        renderQmQuestionsList();
+        switchQmTab('editor');
         importModal.classList.add('active');
+      });
+    }
+
+    qmTabs.forEach(tabBtn => {
+      tabBtn.addEventListener('click', () => {
+        switchQmTab(tabBtn.dataset.tab);
+      });
+    });
+
+    if (btnQmAddImages && qmImageInput) {
+      btnQmAddImages.addEventListener('click', () => {
+        qmImageInput.value = '';
+        qmImageInput.click();
+      });
+
+      qmImageInput.addEventListener('change', async (e) => {
+        const files = Array.from(e.target.files || []);
+        if (files.length === 0) return;
+
+        showImportStatus(`Processando ${files.length} imagem(ns)...`, false);
+        for (const file of files) {
+          try {
+            const compressedDataUrl = await compressImageFile(file);
+            qmDraftImages.push({
+              src: compressedDataUrl,
+              caption: ''
+            });
+          } catch (err) {
+            console.warn('Erro ao processar imagem:', err);
+          }
+        }
+        renderQmImagesPreview();
+        showImportStatus(`✓ ${files.length} imagem(ns) anexada(s) à questão.`, false);
+        qmImageInput.value = '';
+      });
+    }
+
+    if (btnQmAddOption) {
+      btnQmAddOption.addEventListener('click', () => {
+        syncDraftOptionsFromDom();
+        if (qmDraftOptions.length < 6) {
+          qmDraftOptions.push('');
+          renderQmOptionsEditor();
+        }
+      });
+    }
+
+    if (qmQuestionForm) {
+      qmQuestionForm.addEventListener('submit', (e) => {
+        e.preventDefault();
+        handleSaveManualQuestion();
+      });
+    }
+
+    if (btnQmCancelEdit) {
+      btnQmCancelEdit.addEventListener('click', () => {
+        resetQmEditorForm();
+        if (importStatusMsg) {
+          importStatusMsg.className = 'import-status';
+          importStatusMsg.textContent = '';
+        }
+      });
+    }
+
+    if (btnQmNewFromList) {
+      btnQmNewFromList.addEventListener('click', () => {
+        resetQmEditorForm();
+        switchQmTab('editor');
+        setTimeout(() => qmQuestionText && qmQuestionText.focus(), 100);
+      });
+    }
+
+    if (btnQmExportAll) {
+      btnQmExportAll.addEventListener('click', downloadTemplateJson);
+    }
+
+    if (btnQmClearAll) {
+      btnQmClearAll.addEventListener('click', async () => {
+        if (!confirm('Tem certeza que deseja apagar TODAS as questões cadastradas para começar uma nova prova do zero?')) return;
+        questions = [];
+        resetQmEditorForm();
+        playClickSound();
+        await persistQuestionsAndRefresh('✓ Lista limpa! Agora você pode adicionar suas novas questões uma a uma.');
       });
     }
 
@@ -1559,14 +2093,14 @@
 
     if (btnRestoreDefaultQuestions) {
       btnRestoreDefaultQuestions.addEventListener('click', async () => {
-        localStorage.removeItem('garden_gold_custom_questions');
+        if (!confirm('Restaurar as 12 questões padrão de Anatomia e Cinesiologia?')) return;
+        await QuestionDB.clear();
         await loadQuestions(true);
+        resetQmEditorForm();
+        renderQmQuestionsList();
         resetForNewParticipant();
         playSuccessSound();
         showImportStatus(`✓ Questões padrão restauradas (${questions.length} questões).`, false);
-        setTimeout(() => {
-          if (importModal) importModal.classList.remove('active');
-        }, 900);
       });
     }
   }
