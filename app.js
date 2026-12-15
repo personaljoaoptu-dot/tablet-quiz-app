@@ -123,11 +123,20 @@
   const qmOptionsEditor = document.getElementById('qm-options-editor');
   const qmExplanation = document.getElementById('qm-explanation');
   const btnQmSaveQuestion = document.getElementById('btn-qm-save-question');
+  const btnQmSaveSecondary = document.getElementById('btn-qm-save-secondary');
   const btnQmCancelEdit = document.getElementById('btn-qm-cancel-edit');
   const qmQuestionsList = document.getElementById('qm-questions-list');
   const btnQmNewFromList = document.getElementById('btn-qm-new-from-list');
   const btnQmExportAll = document.getElementById('btn-qm-export-all');
   const btnQmClearAll = document.getElementById('btn-qm-clear-all');
+  const qmSyncPill = document.getElementById('qm-sync-pill');
+  const qmEditorNavBar = document.getElementById('qm-editor-nav-bar');
+  const btnQmPrevQ = document.getElementById('btn-qm-prev-q');
+  const btnQmNextQ = document.getElementById('btn-qm-next-q');
+  const qmJumpSelect = document.getElementById('qm-jump-select');
+  const qmListSearch = document.getElementById('qm-list-search');
+  const qmFilterChips = document.querySelectorAll('.qm-filter-chip');
+  const qmBodyEl = document.querySelector('.qm-body');
 
   // Elementos de Blocos / Provas e Sorteio
   const qmActiveExamSelect = document.getElementById('qm-active-exam-select');
@@ -162,6 +171,10 @@
   let qmDraftImages = [];
   let qmDraftOptions = ['', '', '', ''];
   let qmDraftCorrectIndex = 0;
+  let qmListFilter = 'all';
+  let qmLastHighlightedIndex = null;
+  let cloudSyncInFlight = false;
+  let cloudSyncPending = false;
 
   // Letras das alternativas
   const OPTION_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F'];
@@ -1117,30 +1130,64 @@
     importStatusMsg.className = `import-status ${isError ? 'error' : 'success'}`;
   }
 
-  async function persistBankAndRefresh(statusMessage, shouldResetParticipant = true) {
+  function setSyncPillState(state, text) {
+    if (!qmSyncPill) return;
+    qmSyncPill.className = `qm-sync-pill ${state}`;
+    qmSyncPill.textContent = text;
+  }
+
+  async function queueCloudSync() {
+    if (cloudSyncInFlight) {
+      cloudSyncPending = true;
+      return;
+    }
+    cloudSyncInFlight = true;
+    setSyncPillState('syncing', '⏳ Sincronizando na nuvem...');
+
+    try {
+      do {
+        cloudSyncPending = false;
+        const cloudRes = await CloudQuizSync.saveBank(quizBank, (progressTxt) => {
+          setSyncPillState('syncing', `⏳ ${progressTxt}`);
+        });
+        if (cloudRes.ok) {
+          setSyncPillState('synced', '☁️ Sincronizado na nuvem');
+        } else {
+          setSyncPillState('error', '⚠️ Erro na nuvem (Tentar)');
+          showImportStatus(`⚠️ Salvo localmente, mas falhou ao enviar para a nuvem: ${cloudRes.reason}`, true);
+        }
+      } while (cloudSyncPending);
+    } finally {
+      cloudSyncInFlight = false;
+    }
+  }
+
+  async function persistBankAndRefresh(statusMessage, shouldResetParticipant = false) {
+    const savedScrollTop = qmBodyEl ? qmBodyEl.scrollTop : 0;
+
     await QuestionDB.saveBank(quizBank);
     buildExamSessionQuestions();
     updateQuestionsCountUI(true);
     renderQmBlocksUI();
     renderQmQuestionsList();
-    if (shouldResetParticipant) {
+    renderQmEditorNavBar();
+
+    // Preserva a posição exata da rolagem para nunca voltar ao topo/questão #1
+    if (qmBodyEl) {
+      qmBodyEl.scrollTop = savedScrollTop;
+    }
+
+    // Só limpa a tela de quiz se explicitamente pedido e sem roubar foco quando o modal está aberto
+    if (shouldResetParticipant && (!importModal || !importModal.classList.contains('active'))) {
       resetForNewParticipant();
     }
 
     if (statusMessage) {
-      showImportStatus(`${statusMessage} Sincronizando na nuvem...`, false);
+      showImportStatus(statusMessage, false);
     }
 
-    const cloudRes = await CloudQuizSync.saveBank(quizBank, (progressTxt) => {
-      showImportStatus(`☁️ ${progressTxt}`, false);
-    });
-    if (cloudRes.ok) {
-      if (statusMessage) {
-        showImportStatus(`${statusMessage} ☁️ Salvo na nuvem (todos os tablets receberão ao atualizar).`, false);
-      }
-    } else if (statusMessage) {
-      showImportStatus(`${statusMessage} ⚠️ Salvo apenas neste aparelho (nuvem indisponível: ${cloudRes.reason}).`, true);
-    }
+    // Sincroniza na nuvem em segundo plano sem travar o editor
+    queueCloudSync();
   }
 
   function renderBlockSelectOptions(selectEl, includeAllMix = false, selectedValue = null) {
@@ -1356,21 +1403,38 @@
     qmImagesPreview.innerHTML = '';
 
     if (qmDraftImages.length === 0) {
-      qmImagesPreview.innerHTML = '<div class="qm-empty-hint">Nenhuma imagem ou GIF anexado. Toque em "Adicionar Imagem / GIF" ou cole um link direto.</div>';
+      qmImagesPreview.innerHTML = '<div class="qm-empty-hint">Nenhuma mídia anexada. Clique em <strong>Adicionar Imagem / GIF</strong>, <strong>arraste arquivos aqui</strong> ou pressione <strong>Ctrl+V</strong> para colar uma imagem.</div>';
       return;
     }
 
     qmDraftImages.forEach((imgObj, idx) => {
       const card = document.createElement('div');
       card.className = 'qm-image-item';
-      const gifTag = isGifSource(imgObj.src) ? '<span class="gif-badge">GIF</span>' : '';
-      const displaySrc = getRenderableMediaUrl(imgObj.src);
+      const isCloudRef = typeof imgObj.src === 'string' && imgObj.src.startsWith(CLOUD_MEDIA_REF_PREFIX);
+      const gifTag = !isCloudRef && isGifSource(imgObj.src) ? '<span class="gif-badge">GIF</span>' : '';
+      const displaySrc = isCloudRef ? '' : getRenderableMediaUrl(imgObj.src);
       card.innerHTML = `
         ${gifTag}
         <img src="${displaySrc}" alt="Prévia ${idx + 1}" class="qm-image-thumb">
         <button type="button" class="qm-image-remove" title="Remover mídia">✕</button>
         <input type="text" class="qm-image-caption-input" placeholder="Legenda opcional..." value="${escapeHtml(imgObj.caption || '')}">
       `;
+
+      if (isCloudRef) {
+        const mediaId = imgObj.src.slice(CLOUD_MEDIA_REF_PREFIX.length);
+        const thumbEl = card.querySelector('.qm-image-thumb');
+        CloudQuizSync.downloadMedia(mediaId).then(dataUrl => {
+          if (dataUrl && thumbEl) {
+            thumbEl.src = getRenderableMediaUrl(dataUrl);
+            if (isGifSource(dataUrl) && !card.querySelector('.gif-badge')) {
+              const badge = document.createElement('span');
+              badge.className = 'gif-badge';
+              badge.textContent = 'GIF';
+              card.insertBefore(badge, card.firstChild);
+            }
+          }
+        });
+      }
 
       card.querySelector('.qm-image-remove').addEventListener('click', () => {
         qmDraftImages.splice(idx, 1);
@@ -1443,6 +1507,72 @@
     }
   }
 
+  function renderQmEditorNavBar() {
+    if (!qmEditorNavBar || !qmJumpSelect) return;
+    const blk = getSelectedBlock();
+    const list = blk && Array.isArray(blk.questions) ? blk.questions : [];
+
+    qmJumpSelect.innerHTML = '';
+    const newOpt = document.createElement('option');
+    newOpt.value = '__NEW__';
+    newOpt.textContent = `➕ Nova Questão (será a #${list.length + 1})`;
+    qmJumpSelect.appendChild(newOpt);
+
+    list.forEach((q, idx) => {
+      const opt = document.createElement('option');
+      opt.value = String(idx);
+      const shortQ = String(q.question || '').replace(/\s+/g, ' ').trim().slice(0, 52);
+      const hasMedia = Array.isArray(q.images) && q.images.length > 0;
+      opt.textContent = `#${idx + 1}${hasMedia ? ' 🖼️' : ' ⚠️'} — ${shortQ}${shortQ.length >= 52 ? '...' : ''}`;
+      qmJumpSelect.appendChild(opt);
+    });
+
+    qmJumpSelect.value = qmEditingIndex !== null ? String(qmEditingIndex) : '__NEW__';
+
+    if (btnQmPrevQ) {
+      btnQmPrevQ.disabled = list.length === 0 || (qmEditingIndex === 0);
+    }
+    if (btnQmNextQ) {
+      btnQmNextQ.disabled = list.length === 0 || (qmEditingIndex === null);
+    }
+  }
+
+  function updateQmEditorButtons() {
+    const blk = getSelectedBlock();
+    const total = blk && Array.isArray(blk.questions) ? blk.questions.length : 0;
+
+    if (qmEditingIndex !== null) {
+      const num = qmEditingIndex + 1;
+      const hasNext = qmEditingIndex < total - 1;
+      if (qmTabEditor) qmTabEditor.textContent = `✏️ Editando #${num}`;
+      if (btnQmSaveQuestion) btnQmSaveQuestion.textContent = hasNext
+        ? `💾 Salvar e Ir p/ #${num + 1} →`
+        : `💾 Salvar e Nova Questão →`;
+      if (btnQmSaveSecondary) btnQmSaveSecondary.textContent = `💾 Salvar e Voltar à Lista`;
+      if (btnQmCancelEdit) btnQmCancelEdit.style.display = 'inline-flex';
+    } else {
+      if (qmTabEditor) qmTabEditor.textContent = '➕ Nova Questão';
+      if (btnQmSaveQuestion) btnQmSaveQuestion.textContent = '💾 Salvar e Cadastrar Próxima →';
+      if (btnQmSaveSecondary) btnQmSaveSecondary.textContent = '💾 Salvar e Ver Lista';
+      if (btnQmCancelEdit) btnQmCancelEdit.style.display = 'none';
+    }
+    renderQmEditorNavBar();
+  }
+
+  function scrollToQuestionInList(index) {
+    qmLastHighlightedIndex = index;
+    switchQmTab('list');
+    requestAnimationFrame(() => {
+      if (!qmQuestionsList) return;
+      const targetCard = qmQuestionsList.querySelector(`.qm-question-card[data-q-index="${index}"]`);
+      if (targetCard) {
+        targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetCard.classList.add('just-edited');
+        setTimeout(() => targetCard.classList.remove('just-edited'), 2200);
+      }
+    });
+  }
+
   function resetQmEditorForm() {
     qmEditingIndex = null;
     qmDraftImages = [];
@@ -1451,15 +1581,13 @@
 
     if (qmQuestionText) qmQuestionText.value = '';
     if (qmExplanation) qmExplanation.value = '';
-    if (qmTabEditor) qmTabEditor.textContent = '➕ Nova Questão';
-    if (btnQmSaveQuestion) btnQmSaveQuestion.textContent = '💾 Salvar Questão no Bloco';
-    if (btnQmCancelEdit) btnQmCancelEdit.style.display = 'none';
 
     renderQmImagesPreview();
     renderQmOptionsEditor();
+    updateQmEditorButtons();
   }
 
-  function loadQuestionIntoEditor(index) {
+  function loadQuestionIntoEditor(index, keepStatus = false) {
     const blk = getSelectedBlock();
     if (!blk || !blk.questions || !blk.questions[index]) return;
     const q = blk.questions[index];
@@ -1479,14 +1607,13 @@
 
     if (qmQuestionText) qmQuestionText.value = q.question || '';
     if (qmExplanation) qmExplanation.value = q.explanation || '';
-    if (qmTabEditor) qmTabEditor.textContent = `✏️ Editando #${index + 1}`;
-    if (btnQmSaveQuestion) btnQmSaveQuestion.textContent = `💾 Salvar Alterações (#${index + 1})`;
-    if (btnQmCancelEdit) btnQmCancelEdit.style.display = 'inline-flex';
 
     renderQmImagesPreview();
     renderQmOptionsEditor();
+    updateQmEditorButtons();
     switchQmTab('editor');
-    if (importStatusMsg) {
+    if (qmBodyEl) qmBodyEl.scrollTop = 0;
+    if (!keepStatus && importStatusMsg) {
       importStatusMsg.className = 'import-status';
       importStatusMsg.textContent = '';
     }
@@ -1504,40 +1631,77 @@
     }
 
     if (list.length === 0) {
-      qmQuestionsList.innerHTML = `<div class="qm-empty-hint" style="padding: 28px;">Nenhuma questão cadastrada no bloco "${escapeHtml(blk ? blk.name : '')}". Clique em "Adicionar Questão Neste Bloco" para começar.</div>`;
+      qmQuestionsList.innerHTML = `<div class="qm-empty-hint" style="padding: 28px;">Nenhuma questão cadastrada no bloco "${escapeHtml(blk ? blk.name : '')}". Clique em "Nova Questão" para começar.</div>`;
       return;
     }
 
-    list.forEach((q, idx) => {
+    const searchQuery = qmListSearch ? qmListSearch.value.trim().toLowerCase() : '';
+    const indexedEntries = list
+      .map((q, idx) => ({ q, idx }))
+      .filter(({ q }) => {
+        const hasMedia = Array.isArray(q.images) && q.images.length > 0;
+        if (qmListFilter === 'with-media' && !hasMedia) return false;
+        if (qmListFilter === 'no-media' && hasMedia) return false;
+        if (searchQuery) {
+          const haystack = `${q.question || ''} ${(q.options || []).join(' ')}`.toLowerCase();
+          if (!haystack.includes(searchQuery)) return false;
+        }
+        return true;
+      });
+
+    if (indexedEntries.length === 0) {
+      qmQuestionsList.innerHTML = `<div class="qm-empty-hint" style="padding: 24px;">Nenhuma questão encontrada para esse filtro ou busca.</div>`;
+      return;
+    }
+
+    indexedEntries.forEach(({ q, idx }) => {
       const card = document.createElement('div');
       card.className = 'qm-question-card';
+      card.dataset.qIndex = String(idx);
       const correctLetter = OPTION_LETTERS[q.correctIndex] || 'A';
       const imgCount = Array.isArray(q.images) ? q.images.length : 0;
 
       const thumbsHtml = imgCount > 0
         ? `<div class="qm-mini-thumbs">${q.images.slice(0, 4).map(img => {
-            const src = typeof img === 'string' ? img : img.src;
-            return `<img src="${src}" alt="Miniatura">`;
+            const rawSrc = typeof img === 'string' ? img : img.src;
+            const isCloudRef = typeof rawSrc === 'string' && rawSrc.startsWith(CLOUD_MEDIA_REF_PREFIX);
+            const displaySrc = isCloudRef ? '' : getRenderableMediaUrl(rawSrc);
+            return `<img src="${displaySrc}" ${isCloudRef ? `data-cloud-ref="${rawSrc}"` : ''} alt="Miniatura">`;
           }).join('')}</div>`
         : '';
 
       card.innerHTML = `
-        <div class="qm-question-card-info">
+        <div class="qm-question-card-info clickable" title="Toque para editar esta questão">
           <div class="qm-question-card-title">#${idx + 1} — ${escapeHtml(q.question)}</div>
           <div class="qm-question-card-meta">
             <span>Gabarito: <strong style="color: var(--success);">${correctLetter}</strong></span>
             <span>• ${q.options ? q.options.length : 0} alternativas</span>
-            <span>• ${imgCount > 0 ? `🖼️ ${imgCount} imagem(ns)` : 'Sem imagem'}</span>
+            <span>• ${imgCount > 0 ? `🖼️ ${imgCount} mídia(s)` : '<span style="color: var(--warning);">⚠️ Sem mídia</span>'}</span>
           </div>
           ${thumbsHtml}
         </div>
         <div class="qm-question-card-actions">
           <button type="button" class="btn btn-secondary btn-sm qm-btn-up" title="Mover para cima" ${idx === 0 ? 'disabled' : ''}>↑</button>
           <button type="button" class="btn btn-secondary btn-sm qm-btn-down" title="Mover para baixo" ${idx === list.length - 1 ? 'disabled' : ''}>↓</button>
+          <button type="button" class="btn btn-secondary btn-sm qm-btn-dup" title="Duplicar questão">📋</button>
           <button type="button" class="btn btn-secondary btn-sm qm-btn-edit">✏️ Editar</button>
           <button type="button" class="btn btn-secondary btn-sm qm-btn-delete" style="color: var(--danger); border-color: rgba(239, 68, 68, 0.35);">🗑️</button>
         </div>
       `;
+
+      // Hidrata miniaturas cloud-media caso ainda não estejam em memória
+      card.querySelectorAll('img[data-cloud-ref]').forEach(imgEl => {
+        const ref = imgEl.getAttribute('data-cloud-ref');
+        if (ref && ref.startsWith(CLOUD_MEDIA_REF_PREFIX)) {
+          CloudQuizSync.downloadMedia(ref.slice(CLOUD_MEDIA_REF_PREFIX.length)).then(dataUrl => {
+            if (dataUrl) imgEl.src = getRenderableMediaUrl(dataUrl);
+          });
+        }
+      });
+
+      card.querySelector('.qm-question-card-info').addEventListener('click', () => {
+        loadQuestionIntoEditor(idx);
+      });
 
       card.querySelector('.qm-btn-up').addEventListener('click', async () => {
         if (idx <= 0) return;
@@ -1555,6 +1719,15 @@
         await persistBankAndRefresh(null, false);
       });
 
+      card.querySelector('.qm-btn-dup').addEventListener('click', async () => {
+        const clone = JSON.parse(JSON.stringify(q));
+        clone.id = Date.now();
+        list.splice(idx + 1, 0, clone);
+        playSuccessSound();
+        await persistBankAndRefresh(`✓ Questão #${idx + 1} duplicada como #${idx + 2}!`, false);
+        loadQuestionIntoEditor(idx + 1, true);
+      });
+
       card.querySelector('.qm-btn-edit').addEventListener('click', () => {
         loadQuestionIntoEditor(idx);
       });
@@ -1563,15 +1736,16 @@
         if (!confirm(`Deseja realmente excluir a questão #${idx + 1} do bloco "${blk.name}"?`)) return;
         list.splice(idx, 1);
         if (qmEditingIndex === idx) resetQmEditorForm();
+        else if (qmEditingIndex !== null && qmEditingIndex > idx) qmEditingIndex--;
         playClickSound();
-        await persistBankAndRefresh(`✓ Questão #${idx + 1} excluída de "${blk.name}". Total no bloco: ${list.length}.`);
+        await persistBankAndRefresh(`✓ Questão #${idx + 1} excluída de "${blk.name}". Total no bloco: ${list.length}.`, false);
       });
 
       qmQuestionsList.appendChild(card);
     });
   }
 
-  async function handleSaveManualQuestion() {
+  async function handleSaveManualQuestion(afterSaveAction = 'next') {
     syncDraftOptionsFromDom();
     const blk = getSelectedBlock();
     if (!blk) return;
@@ -1598,8 +1772,11 @@
       return;
     }
 
+    const wasEditing = qmEditingIndex !== null;
+    const savedIndex = wasEditing ? qmEditingIndex : blk.questions.length;
+
     const questionObj = {
-      id: qmEditingIndex !== null && blk.questions[qmEditingIndex] ? blk.questions[qmEditingIndex].id : (Date.now()),
+      id: wasEditing && blk.questions[qmEditingIndex] ? blk.questions[qmEditingIndex].id : Date.now(),
       question: qText,
       images: qmDraftImages.map((img, i) => ({
         src: img.src,
@@ -1610,7 +1787,6 @@
       explanation: (qmExplanation.value || '').trim()
     };
 
-    const wasEditing = qmEditingIndex !== null;
     if (wasEditing) {
       blk.questions[qmEditingIndex] = questionObj;
     } else {
@@ -1619,11 +1795,23 @@
 
     playSuccessSound();
     const msg = wasEditing
-      ? `✓ Questão #${qmEditingIndex + 1} atualizada em "${blk.name}"!`
-      : `✓ Questão #${blk.questions.length} adicionada em "${blk.name}"! Já pode cadastrar a próxima.`;
+      ? `✓ Questão #${savedIndex + 1} salva em "${blk.name}"!`
+      : `✓ Questão #${savedIndex + 1} cadastrada em "${blk.name}"!`;
 
-    resetQmEditorForm();
-    await persistBankAndRefresh(msg);
+    await persistBankAndRefresh(msg, false);
+
+    if (afterSaveAction === 'list') {
+      resetQmEditorForm();
+      scrollToQuestionInList(savedIndex);
+    } else if (wasEditing && savedIndex + 1 < blk.questions.length) {
+      // Avança imediatamente para a próxima questão do bloco (sem perder tempo voltando à lista!)
+      loadQuestionIntoEditor(savedIndex + 1, true);
+    } else {
+      // Pronto para cadastrar a próxima questão nova
+      resetQmEditorForm();
+      if (qmBodyEl) qmBodyEl.scrollTop = 0;
+      setTimeout(() => qmQuestionText && qmQuestionText.focus(), 60);
+    }
   }
 
   async function handleImportRawText(rawText) {
@@ -2835,8 +3023,12 @@
           renderQmImagesPreview();
           renderQmOptionsEditor();
         }
+        if (!cloudSyncInFlight) {
+          setSyncPillState('synced', '☁️ Sincronizado');
+        }
         renderQmBlocksUI();
         renderQmQuestionsList();
+        updateQmEditorButtons();
         switchQmTab('blocks');
       });
     }
@@ -2919,6 +3111,9 @@
     // Sincronização dos seletores de bloco nas abas Editor, Lista e JSON
     function handleSelectBlockChange(newBlockId) {
       qmSelectedBlockId = newBlockId;
+      if (qmListSearch) qmListSearch.value = '';
+      qmListFilter = 'all';
+      qmFilterChips.forEach(c => c.classList.toggle('active', c.dataset.filter === 'all'));
       resetQmEditorForm();
       renderQmBlocksUI();
       renderQmQuestionsList();
@@ -2945,6 +3140,32 @@
       });
     });
 
+    // Helper para anexar arquivos de imagem/GIF (usado por clique, arrastar e soltar, e Ctrl+V)
+    async function attachMediaFiles(fileList) {
+      const files = Array.from(fileList || []).filter(f => f && (f.type.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/i.test(f.name || '')));
+      if (files.length === 0) return;
+
+      showImportStatus(`Processando ${files.length} mídia(s)...`, false);
+      let gifCount = 0;
+      let imgCount = 0;
+      for (const file of files) {
+        try {
+          const processedDataUrl = await compressImageFile(file);
+          if (isGifSource(processedDataUrl)) gifCount++;
+          else imgCount++;
+          qmDraftImages.push({ src: processedDataUrl, caption: '' });
+        } catch (err) {
+          console.warn('Erro ao processar imagem/GIF:', err);
+        }
+      }
+      renderQmImagesPreview();
+      const parts = [];
+      if (gifCount > 0) parts.push(`${gifCount} GIF(s) animado(s)`);
+      if (imgCount > 0) parts.push(`${imgCount} imagem(ns)`);
+      playSuccessSound();
+      showImportStatus(`✓ Anexado: ${parts.join(' e ')}. Clique em Salvar para gravar.`, false);
+    }
+
     if (btnQmAddImages && qmImageInput) {
       btnQmAddImages.addEventListener('click', () => {
         qmImageInput.value = '';
@@ -2952,34 +3173,106 @@
       });
 
       qmImageInput.addEventListener('change', async (e) => {
-        const files = Array.from(e.target.files || []);
-        if (files.length === 0) return;
-
-        showImportStatus(`Processando ${files.length} mídia(s)...`, false);
-        let gifCount = 0;
-        let imgCount = 0;
-        for (const file of files) {
-          try {
-            const processedDataUrl = await compressImageFile(file);
-            if (isGifSource(processedDataUrl)) {
-              gifCount++;
-            } else {
-              imgCount++;
-            }
-            qmDraftImages.push({
-              src: processedDataUrl,
-              caption: ''
-            });
-          } catch (err) {
-            console.warn('Erro ao processar imagem/GIF:', err);
-          }
-        }
-        renderQmImagesPreview();
-        const parts = [];
-        if (gifCount > 0) parts.push(`${gifCount} GIF(s) animado(s)`);
-        if (imgCount > 0) parts.push(`${imgCount} imagem(ns)`);
-        showImportStatus(`✓ Anexado com sucesso: ${parts.join(' e ')}. Clique em "Salvar" para enviar para a nuvem.`, false);
+        await attachMediaFiles(e.target.files);
         qmImageInput.value = '';
+      });
+    }
+
+    // Arrastar e soltar imagens/GIFs direto na área de prévia do editor
+    if (qmImagesPreview) {
+      qmImagesPreview.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        qmImagesPreview.classList.add('dragover');
+      });
+      qmImagesPreview.addEventListener('dragleave', () => {
+        qmImagesPreview.classList.remove('dragover');
+      });
+      qmImagesPreview.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        qmImagesPreview.classList.remove('dragover');
+        if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+          await attachMediaFiles(e.dataTransfer.files);
+        }
+      });
+    }
+
+    // Colar print / imagem direto com Ctrl+V quando estiver no editor de questões
+    document.addEventListener('paste', async (e) => {
+      const editorPanel = document.getElementById('qm-panel-editor');
+      if (!importModal || !importModal.classList.contains('active') || !editorPanel || !editorPanel.classList.contains('active')) {
+        return;
+      }
+      const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
+      const imageFiles = items
+        .filter(item => item.kind === 'file' && item.type.startsWith('image/'))
+        .map(item => item.getAsFile())
+        .filter(Boolean);
+      if (imageFiles.length > 0) {
+        e.preventDefault();
+        await attachMediaFiles(imageFiles);
+      }
+    });
+
+    // Barra rápida de navegação no editor (Anterior / Pular para / Próxima)
+    if (btnQmPrevQ) {
+      btnQmPrevQ.addEventListener('click', () => {
+        const blk = getSelectedBlock();
+        if (!blk || !blk.questions || blk.questions.length === 0) return;
+        if (qmEditingIndex === null) {
+          loadQuestionIntoEditor(blk.questions.length - 1);
+        } else if (qmEditingIndex > 0) {
+          loadQuestionIntoEditor(qmEditingIndex - 1);
+        }
+      });
+    }
+
+    if (btnQmNextQ) {
+      btnQmNextQ.addEventListener('click', () => {
+        const blk = getSelectedBlock();
+        if (!blk || !blk.questions || blk.questions.length === 0) return;
+        if (qmEditingIndex !== null && qmEditingIndex < blk.questions.length - 1) {
+          loadQuestionIntoEditor(qmEditingIndex + 1);
+        } else {
+          resetQmEditorForm();
+          setTimeout(() => qmQuestionText && qmQuestionText.focus(), 60);
+        }
+      });
+    }
+
+    if (qmJumpSelect) {
+      qmJumpSelect.addEventListener('change', (e) => {
+        const val = e.target.value;
+        if (val === '__NEW__') {
+          resetQmEditorForm();
+          setTimeout(() => qmQuestionText && qmQuestionText.focus(), 60);
+        } else {
+          const idx = parseInt(val, 10);
+          if (!isNaN(idx)) loadQuestionIntoEditor(idx);
+        }
+      });
+    }
+
+    // Busca rápida e filtros na aba Cadastradas
+    if (qmListSearch) {
+      qmListSearch.addEventListener('input', () => {
+        renderQmQuestionsList();
+      });
+    }
+
+    qmFilterChips.forEach(chip => {
+      chip.addEventListener('click', () => {
+        qmListFilter = chip.dataset.filter || 'all';
+        qmFilterChips.forEach(c => c.classList.toggle('active', c === chip));
+        renderQmQuestionsList();
+      });
+    });
+
+    // Tentar sincronizar novamente clicando na pílula se houver erro
+    if (qmSyncPill) {
+      qmSyncPill.addEventListener('click', () => {
+        if (qmSyncPill.classList.contains('error')) {
+          queueCloudSync();
+        }
       });
     }
 
@@ -3013,16 +3306,26 @@
     if (qmQuestionForm) {
       qmQuestionForm.addEventListener('submit', (e) => {
         e.preventDefault();
-        handleSaveManualQuestion();
+        handleSaveManualQuestion('next');
+      });
+    }
+
+    if (btnQmSaveSecondary) {
+      btnQmSaveSecondary.addEventListener('click', () => {
+        handleSaveManualQuestion('list');
       });
     }
 
     if (btnQmCancelEdit) {
       btnQmCancelEdit.addEventListener('click', () => {
+        const prevIdx = qmEditingIndex;
         resetQmEditorForm();
         if (importStatusMsg) {
           importStatusMsg.className = 'import-status';
           importStatusMsg.textContent = '';
+        }
+        if (prevIdx !== null) {
+          scrollToQuestionInList(prevIdx);
         }
       });
     }
@@ -3051,10 +3354,19 @@
       });
     }
 
+    const tryCloseImportModal = () => {
+      if (cloudSyncInFlight) {
+        if (!confirm('A sincronização com a nuvem ainda está enviando seus arquivos (ex: GIF grande). Deseja fechar a janela mesmo assim? O envio continuará em segundo plano.')) {
+          return;
+        }
+      }
+      importModal.classList.remove('active');
+    };
+
     if (importModalClose && importModal) {
-      importModalClose.addEventListener('click', () => importModal.classList.remove('active'));
+      importModalClose.addEventListener('click', tryCloseImportModal);
       importModal.addEventListener('click', (e) => {
-        if (e.target === importModal) importModal.classList.remove('active');
+        if (e.target === importModal) tryCloseImportModal();
       });
     }
 

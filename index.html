@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=3.7">
+  <link rel="stylesheet" href="styles.css?v=3.8">
   <!-- Supabase JS Client para Banco de Dados na Nuvem -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -423,7 +423,12 @@
   <div class="import-modal" id="import-modal">
     <div class="detail-modal-container qm-modal-container">
       <div class="detail-header">
-        <h3>📝 Gerenciar Provas e Questões</h3>
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+          <h3>📝 Gerenciar Provas e Questões</h3>
+          <button type="button" class="qm-sync-pill" id="qm-sync-pill" title="Status de sincronização com o banco em nuvem">
+            ☁️ Sincronizado
+          </button>
+        </div>
         <button class="btn-icon" id="import-modal-close" title="Fechar">✕</button>
       </div>
 
@@ -502,8 +507,19 @@
         <!-- ABA 2: ADICIONAR / EDITAR QUESTÃO MANUALMENTE -->
         <div class="qm-panel" id="qm-panel-editor">
           <div class="qm-block-context-bar">
-            <span>📁 Salvando no bloco:</span>
+            <span>📁 Bloco:</span>
             <select id="qm-editor-block-select" class="qm-select qm-select-compact"></select>
+          </div>
+
+          <!-- Barra Rápida de Navegação Entre Questões (Anterior / Pular para / Próxima) -->
+          <div class="qm-editor-nav-bar" id="qm-editor-nav-bar">
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-prev-q" title="Ir para a questão anterior">
+              ← Anterior
+            </button>
+            <select id="qm-jump-select" class="qm-select qm-select-compact" title="Pular direto para qualquer questão ou criar nova"></select>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-next-q" title="Ir para a próxima questão">
+              Próxima →
+            </button>
           </div>
 
           <form id="qm-question-form" onsubmit="return false;">
@@ -521,7 +537,7 @@
             <!-- Imagens e GIFs da Questão -->
             <div class="qm-field">
               <div class="qm-field-header">
-                <label>Imagens / GIFs da Questão (Opcional — 1 ou mais mídias)</label>
+                <label>Imagens / GIFs da Questão <span style="font-weight: 400; color: var(--text-dim);">(arraste, cole com Ctrl+V ou escolha)</span></label>
                 <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-add-images">
                     🖼️ Adicionar Imagem / GIF
@@ -533,7 +549,7 @@
               </div>
               <input type="file" id="qm-image-input" accept="image/*,.gif,.webp" multiple style="display:none">
               <div class="qm-images-preview" id="qm-images-preview">
-                <div class="qm-empty-hint">Nenhuma imagem ou GIF anexado. Toque em "Adicionar Imagem / GIF" ou cole um link direto.</div>
+                <div class="qm-empty-hint">Arraste imagens/GIFs aqui, cole um print com Ctrl+V ou toque em "Adicionar Imagem / GIF".</div>
               </div>
             </div>
 
@@ -556,17 +572,20 @@
               <textarea
                 id="qm-explanation"
                 class="import-textarea"
-                style="min-height: 64px; font-family: inherit; font-size: 14px;"
+                style="min-height: 60px; font-family: inherit; font-size: 14px;"
                 placeholder="Justificativa ou explicação da resposta correta..."
               ></textarea>
             </div>
 
             <div class="qm-form-actions">
               <button type="submit" class="btn btn-primary" id="btn-qm-save-question" style="flex: 1;">
-                💾 Salvar Questão no Bloco
+                💾 Salvar e Cadastrar Próxima →
+              </button>
+              <button type="button" class="btn btn-secondary" id="btn-qm-save-secondary" style="border-color: var(--border-active); color: var(--primary);">
+                💾 Salvar e Ver Lista
               </button>
               <button type="button" class="btn btn-secondary" id="btn-qm-cancel-edit" style="display: none;">
-                Cancelar Edição
+                Cancelar
               </button>
             </div>
           </form>
@@ -581,17 +600,28 @@
 
           <div class="qm-list-toolbar">
             <button type="button" class="btn btn-primary btn-sm" id="btn-qm-new-from-list">
-              ➕ Adicionar Questão Neste Bloco
+              ➕ Nova Questão
             </button>
             <div style="display: flex; gap: 8px; flex-wrap: wrap;">
               <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-export-all">
-                📥 Exportar Este Bloco (.json)
+                📥 Exportar Bloco (.json)
               </button>
               <button type="button" class="btn btn-secondary btn-sm" id="btn-qm-clear-all" style="border-color: rgba(239, 68, 68, 0.45); color: var(--danger);">
                 🗑️ Limpar Bloco
               </button>
             </div>
           </div>
+
+          <!-- Busca Rápida e Filtros de Mídia -->
+          <div class="qm-filter-bar">
+            <input type="text" id="qm-list-search" class="qm-input" style="min-height: 40px; flex: 1; min-width: 180px;" placeholder="🔍 Buscar por texto da pergunta ou alternativa...">
+            <div class="qm-filter-chips" id="qm-filter-chips">
+              <button type="button" class="qm-filter-chip active" data-filter="all">Todas</button>
+              <button type="button" class="qm-filter-chip" data-filter="with-media">🖼️ Com Mídia</button>
+              <button type="button" class="qm-filter-chip" data-filter="no-media">⚠️ Sem Mídia</button>
+            </div>
+          </div>
+
           <div class="qm-questions-list" id="qm-questions-list">
             <!-- Lista renderizada via JS -->
           </div>
@@ -668,9 +698,9 @@
   <!-- Bibliotecas Locais para Exportação de Relatórios em PDF (Offline) -->
   <script src="libs/jspdf.umd.min.js"></script>
   <script src="libs/jspdf.plugin.autotable.min.js"></script>
-  <script src="config.js?v=3.7"></script>
-  <script src="questions.js?v=3.7"></script>
-  <script src="app.js?v=3.7"></script>
+  <script src="config.js?v=3.8"></script>
+  <script src="questions.js?v=3.8"></script>
+  <script src="app.js?v=3.8"></script>
   <script>
     // Registro do Service Worker para instalação no Android (PWA)
     if ('serviceWorker' in navigator) {

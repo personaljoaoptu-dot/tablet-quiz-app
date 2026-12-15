@@ -2418,4 +2418,109 @@ body.light-theme .welcome-highlight-item {
   color: var(--text-muted);
 }
 
+/* --- Navegação Rápida, Filtros, Drag & Drop e Sync Pill no Gerenciador --- */
+.qm-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: var(--radius-full);
+  font-size: 11.5px;
+  font-weight: 700;
+  font-family: inherit;
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  background: rgba(16, 185, 129, 0.12);
+  color: var(--success);
+  cursor: default;
+  transition: all 0.2s ease;
+}
+
+.qm-sync-pill.syncing {
+  border-color: rgba(212, 175, 55, 0.5);
+  background: rgba(212, 175, 55, 0.14);
+  color: var(--primary);
+}
+
+.qm-sync-pill.error {
+  border-color: rgba(239, 68, 68, 0.5);
+  background: rgba(239, 68, 68, 0.14);
+  color: var(--danger);
+  cursor: pointer;
+}
+
+.qm-editor-nav-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 8px 10px;
+  background: var(--bg-card-alt);
+  border: 1px solid rgba(212, 175, 55, 0.22);
+  border-radius: var(--radius-sm);
+  flex-wrap: wrap;
+}
+
+.qm-editor-nav-bar .qm-select-compact {
+  flex: 1;
+  min-width: 170px;
+}
+
+.qm-images-preview.dragover {
+  border-color: var(--primary);
+  background: var(--primary-light);
+}
+
+.qm-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.qm-filter-chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qm-filter-chip {
+  padding: 7px 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-color);
+  background: var(--bg-card-alt);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.qm-filter-chip:hover {
+  border-color: var(--border-active);
+  color: var(--text-main);
+}
+
+.qm-filter-chip.active {
+  background: var(--primary-light);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.qm-question-card.just-edited {
+  border-color: var(--primary);
+  background: rgba(212, 175, 55, 0.12);
+  box-shadow: 0 0 0 2px rgba(212, 175, 55, 0.22);
+  transition: all 0.35s ease;
+}
+
+.qm-question-card-info.clickable {
+  cursor: pointer;
+}
+
+.qm-question-card-info.clickable:hover .qm-question-card-title {
+  color: var(--primary);
+}
+
 
