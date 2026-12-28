@@ -2523,4 +2523,144 @@ body.light-theme .welcome-highlight-item {
   color: var(--primary);
 }
 
+/* ==========================================================================
+   Timer da Avaliação (Barra do Quiz + Configuração no Gerenciador)
+   ========================================================================== */
+.quiz-timer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-radius: var(--radius-full);
+  background: rgba(212, 175, 55, 0.13);
+  border: 1px solid rgba(212, 175, 55, 0.42);
+  color: var(--primary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  transition: background 0.25s ease, border-color 0.25s ease, color 0.25s ease, box-shadow 0.25s ease;
+}
+
+.quiz-timer-badge .stat-val {
+  color: inherit;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+}
+
+.quiz-timer-badge .timer-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.quiz-timer-badge.warning {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fbbf24;
+  box-shadow: 0 0 12px rgba(245, 158, 11, 0.22);
+}
+
+.quiz-timer-badge.critical {
+  background: rgba(239, 68, 68, 0.18);
+  border-color: rgba(239, 68, 68, 0.78);
+  color: #f87171;
+  box-shadow: 0 0 14px rgba(239, 68, 68, 0.35);
+  animation: timerPulse 1s ease-in-out infinite;
+}
+
+body.light-theme .quiz-timer-badge {
+  background: #fef9c3;
+  border-color: #d4af37;
+  color: #92400e;
+}
+
+body.light-theme .quiz-timer-badge.warning {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #b45309;
+}
+
+body.light-theme .quiz-timer-badge.critical {
+  background: #fee2e2;
+  border-color: #ef4444;
+  color: #b91c1c;
+}
+
+@keyframes timerPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.04); }
+}
+
+.result-timeout-banner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin: 10px auto 14px;
+  padding: 9px 16px;
+  border-radius: var(--radius-md);
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  color: #fbbf24;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+
+body.light-theme .result-timeout-banner {
+  background: #fef3c7;
+  border-color: #f59e0b;
+  color: #92400e;
+}
+
+.qm-timer-config-box {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-color);
+}
+
+.qm-timer-input-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.qm-timer-input {
+  width: 110px;
+  flex-shrink: 0;
+  text-align: center;
+  font-weight: 700;
+}
+
+.qm-timer-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qm-timer-preset {
+  padding: 7px 12px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.qm-timer-preset:hover {
+  border-color: var(--border-active);
+  color: var(--text-main);
+}
+
+.qm-timer-preset.active {
+  background: var(--primary-light);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+
 

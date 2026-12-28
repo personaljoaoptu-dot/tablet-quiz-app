@@ -20,7 +20,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=3.8">
+  <link rel="stylesheet" href="styles.css?v=3.9">
   <!-- Supabase JS Client para Banco de Dados na Nuvem -->
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
@@ -232,6 +232,10 @@
       </div>
 
       <div class="top-stats">
+        <div class="stat-item quiz-timer-badge" id="quiz-timer-badge" style="display:none;" title="Tempo restante da avaliação">
+          <span class="timer-icon">⏱️</span>
+          <span class="stat-val" id="quiz-timer-display">00:00</span>
+        </div>
         <div class="stat-item candidate-badge" id="stat-candidate">
           <span>Candidato:</span>
           <span class="stat-val" id="display-student-name">-</span>
@@ -294,6 +298,9 @@
       <h2 style="font-size: 26px; margin-bottom: 4px;">Avaliação Concluída!</h2>
       <p class="result-candidate-name">Candidato(a): <strong id="result-student-name">-</strong></p>
       <p class="result-date"><span id="result-date">-</span> • <span class="badge-mode badge-exam" id="result-mode-badge">Modo Avaliação</span></p>
+      <div class="result-timeout-banner" id="result-timeout-banner" style="display:none;">
+        ⏱️ Tempo esgotado — avaliação finalizada e entregue automaticamente.
+      </div>
 
       <div class="result-score" id="result-score">0 / 0</div>
       <div class="result-percentage" id="result-percentage">0% de Aproveitamento</div>
@@ -476,6 +483,23 @@
                   <input type="checkbox" id="qm-active-shuffle" checked>
                   <span>🔀 Sortear aleatoriamente (sem repetir para o mesmo aluno)</span>
                 </label>
+              </div>
+            </div>
+
+            <div class="qm-timer-config-box">
+              <div class="qm-field" style="margin-bottom: 0;">
+                <label for="qm-active-time-limit">⏱️ Timer da avaliação (tempo máximo em minutos):</label>
+                <div class="qm-timer-input-row">
+                  <input type="number" id="qm-active-time-limit" class="qm-input qm-timer-input" min="0" max="240" value="0">
+                  <div class="qm-timer-presets">
+                    <button type="button" class="qm-timer-preset active" data-minutes="0">Sem limite</button>
+                    <button type="button" class="qm-timer-preset" data-minutes="10">10 min</button>
+                    <button type="button" class="qm-timer-preset" data-minutes="15">15 min</button>
+                    <button type="button" class="qm-timer-preset" data-minutes="20">20 min</button>
+                    <button type="button" class="qm-timer-preset" data-minutes="30">30 min</button>
+                  </div>
+                </div>
+                <div class="qm-hint">Use <strong>0</strong> para desativar o timer. Ao encerrar o tempo, a avaliação é finalizada e enviada automaticamente.</div>
               </div>
             </div>
 
@@ -698,9 +722,9 @@
   <!-- Bibliotecas Locais para Exportação de Relatórios em PDF (Offline) -->
   <script src="libs/jspdf.umd.min.js"></script>
   <script src="libs/jspdf.plugin.autotable.min.js"></script>
-  <script src="config.js?v=3.8"></script>
-  <script src="questions.js?v=3.8"></script>
-  <script src="app.js?v=3.8"></script>
+  <script src="config.js?v=3.9"></script>
+  <script src="questions.js?v=3.9"></script>
+  <script src="app.js?v=3.9"></script>
   <script>
     // Registro do Service Worker para instalação no Android (PWA)
     if ('serviceWorker' in navigator) {

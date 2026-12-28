@@ -14,6 +14,10 @@
   let soundEnabled = true;
   let candidateName = '';
   let examStartTime = null;
+  let examTimerInterval = null;
+  let examEndTimestamp = null;
+  let examWarned60s = false;
+  let isShowingResults = false;
 
   // Cliente do Banco em Nuvem (Supabase)
   let supabase = null;
@@ -40,6 +44,8 @@
 
   const quizTopBar = document.getElementById('quiz-top-bar');
   const quizArea = document.getElementById('quiz-area');
+  const quizTimerBadge = document.getElementById('quiz-timer-badge');
+  const quizTimerDisplay = document.getElementById('quiz-timer-display');
   const questionBadge = document.getElementById('question-badge');
   const progressFill = document.getElementById('progress-fill');
   const scoreCounter = document.getElementById('score-counter');
@@ -57,6 +63,7 @@
   const resultScreen = document.getElementById('result-screen');
   const resultStudentName = document.getElementById('result-student-name');
   const resultDate = document.getElementById('result-date');
+  const resultTimeoutBanner = document.getElementById('result-timeout-banner');
   const cloudSyncStatus = document.getElementById('cloud-sync-status');
   const btnNewParticipant = document.getElementById('btn-new-participant');
   const btnRestart = document.getElementById('btn-restart');
@@ -142,6 +149,8 @@
   const qmActiveExamSelect = document.getElementById('qm-active-exam-select');
   const qmActiveLimit = document.getElementById('qm-active-limit');
   const qmActiveShuffle = document.getElementById('qm-active-shuffle');
+  const qmActiveTimeLimit = document.getElementById('qm-active-time-limit');
+  const qmTimerPresets = document.querySelectorAll('.qm-timer-preset');
   const qmActiveSummary = document.getElementById('qm-active-summary');
   const qmNewBlockName = document.getElementById('qm-new-block-name');
   const btnQmCreateBlock = document.getElementById('btn-qm-create-block');
@@ -163,6 +172,7 @@
     activeBlockId: 'blk_default',
     mixLimit: 12,
     mixShuffle: true,
+    mixTimeLimitMinutes: 0,
     blocks: []
   };
   let qmSelectedBlockId = 'blk_default';
@@ -492,6 +502,7 @@
       });
       const limit = Math.max(0, parseInt(quizBank.mixLimit, 10) || 0);
       const shuffle = quizBank.mixShuffle !== false;
+      const timeLimitMinutes = Math.max(0, parseInt(quizBank.mixTimeLimitMinutes, 10) || 0);
       const drawCount = limit > 0 ? Math.min(limit, allPool.length) : allPool.length;
       return {
         isMix: true,
@@ -499,17 +510,19 @@
         pool: allPool,
         limit,
         shuffle,
+        timeLimitMinutes,
         drawCount
       };
     }
 
     const activeBlk = getBlockById(quizBank.activeBlockId);
     if (!activeBlk) {
-      return { isMix: false, name: 'Sem bloco', pool: [], limit: 0, shuffle: true, drawCount: 0 };
+      return { isMix: false, name: 'Sem bloco', pool: [], limit: 0, shuffle: true, timeLimitMinutes: 0, drawCount: 0 };
     }
     const pool = Array.isArray(activeBlk.questions) ? activeBlk.questions : [];
     const limit = Math.max(0, parseInt(activeBlk.questionLimit, 10) || 0);
     const shuffle = activeBlk.shuffleQuestions !== false;
+    const timeLimitMinutes = Math.max(0, parseInt(activeBlk.timeLimitMinutes, 10) || 0);
     const drawCount = limit > 0 ? Math.min(limit, pool.length) : pool.length;
     return {
       isMix: false,
@@ -518,6 +531,7 @@
       pool,
       limit,
       shuffle,
+      timeLimitMinutes,
       drawCount
     };
   }
@@ -540,11 +554,13 @@
     const cfg = getActiveExamConfig();
     const selectedBlk = getSelectedBlock();
 
+    const timerSuffix = cfg.timeLimitMinutes > 0 ? ` • ⏱️ ${cfg.timeLimitMinutes} min` : '';
+
     if (cfg.pool.length === 0) {
       quizTotalCount.textContent = `Bloco "${cfg.name}" está vazio. Use o botão ✏️ no topo para adicionar questões.`;
       quizTotalCount.style.color = 'var(--warning)';
     } else {
-      quizTotalCount.textContent = `${cfg.name} • ${cfg.drawCount} ${cfg.drawCount === 1 ? 'questão' : 'questões'}`;
+      quizTotalCount.textContent = `${cfg.name} • ${cfg.drawCount} ${cfg.drawCount === 1 ? 'questão' : 'questões'}${timerSuffix}`;
       quizTotalCount.style.color = 'var(--text-muted)';
     }
 
@@ -554,7 +570,7 @@
     if (welcomeQCount) {
       welcomeQCount.textContent = cfg.pool.length === 0
         ? 'Sem questões'
-        : `${cfg.drawCount} ${cfg.drawCount === 1 ? 'questão' : 'questões'}`;
+        : `${cfg.drawCount} ${cfg.drawCount === 1 ? 'questão' : 'questões'}${timerSuffix}`;
     }
 
     if (qmCountBadge) {
@@ -1225,10 +1241,15 @@
     renderBlockSelectOptions(qmListBlockSelect, false, selectedId);
     renderBlockSelectOptions(qmJsonBlockSelect, false, selectedId);
 
-    // Sincroniza controles de limite e sorteio da prova ativa
+    // Sincroniza controles de limite, sorteio e timer da prova ativa
     const cfg = getActiveExamConfig();
     if (qmActiveLimit) qmActiveLimit.value = String(cfg.limit);
     if (qmActiveShuffle) qmActiveShuffle.checked = cfg.shuffle;
+    if (qmActiveTimeLimit) qmActiveTimeLimit.value = String(cfg.timeLimitMinutes);
+    qmTimerPresets.forEach(btn => {
+      const presetMin = parseInt(btn.dataset.minutes, 10) || 0;
+      btn.classList.toggle('active', presetMin === cfg.timeLimitMinutes);
+    });
 
     if (qmActiveSummary) {
       if (cfg.pool.length === 0) {
@@ -1244,7 +1265,10 @@
         const limitTxt = (cfg.limit > 0 && cfg.limit < cfg.pool.length)
           ? `sorteando ${cfg.drawCount} de ${cfg.pool.length} questões`
           : `aplicando todas as ${cfg.pool.length} questões disponíveis`;
-        qmActiveSummary.textContent = `✅ Ativo no tablet: ${cfg.name} — ${limitTxt} ${orderTxt}.`;
+        const timerTxt = cfg.timeLimitMinutes > 0
+          ? ` • ⏱️ Timer: ${cfg.timeLimitMinutes} min`
+          : ' • Sem limite de tempo';
+        qmActiveSummary.textContent = `✅ Ativo no tablet: ${cfg.name} — ${limitTxt} ${orderTxt}${timerTxt}.`;
       }
     }
 
@@ -1257,6 +1281,8 @@
       const qCount = Array.isArray(blk.questions) ? blk.questions.length : 0;
       const limitLabel = blk.questionLimit > 0 ? `Limite: ${blk.questionLimit}` : 'Sem limite (todas)';
       const orderLabel = blk.shuffleQuestions !== false ? 'Aleatório' : 'Ordem fixa';
+      const blkTimer = Math.max(0, parseInt(blk.timeLimitMinutes, 10) || 0);
+      const timerLabel = blkTimer > 0 ? `<span>• ⏱️ ${blkTimer} min</span>` : '';
 
       const card = document.createElement('div');
       card.className = `qm-block-card ${isActive ? 'is-active' : ''}`;
@@ -1270,6 +1296,7 @@
             <span><strong>${qCount}</strong> ${qCount === 1 ? 'questão' : 'questões'}</span>
             <span>• ${limitLabel}</span>
             <span>• ${orderLabel}</span>
+            ${timerLabel}
           </div>
         </div>
         <div class="qm-question-card-actions">
@@ -1831,6 +1858,7 @@
             name: String(b.name).trim(),
             questionLimit: Math.max(0, parseInt(b.questionLimit, 10) || 0),
             shuffleQuestions: b.shuffleQuestions !== false,
+            timeLimitMinutes: Math.max(0, parseInt(b.timeLimitMinutes, 10) || 0),
             questions: b.questions
           }));
 
@@ -1840,6 +1868,7 @@
             activeBlockId: maybeBackup.activeBlockId || validBlocks[0].id,
             mixLimit: Math.max(0, parseInt(maybeBackup.mixLimit, 10) || 12),
             mixShuffle: maybeBackup.mixShuffle !== false,
+            mixTimeLimitMinutes: Math.max(0, parseInt(maybeBackup.mixTimeLimitMinutes, 10) || 0),
             blocks: validBlocks
           };
           qmSelectedBlockId = validBlocks[0].id;
@@ -1945,6 +1974,84 @@
     }
   }
 
+  // --- Controle do Timer da Avaliação ---
+  function formatCountdown(totalSeconds) {
+    const safeSec = Math.max(0, Math.ceil(totalSeconds));
+    const hrs = Math.floor(safeSec / 3600);
+    const mins = Math.floor((safeSec % 3600) / 60);
+    const secs = safeSec % 60;
+    const pad = (n) => String(n).padStart(2, '0');
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+  }
+
+  function formatElapsedDuration(ms) {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    if (mins === 0) return `${secs}s`;
+    return `${String(mins).padStart(2, '0')}m ${String(secs).padStart(2, '0')}s`;
+  }
+
+  function stopExamTimer() {
+    if (examTimerInterval) {
+      clearInterval(examTimerInterval);
+      examTimerInterval = null;
+    }
+    examEndTimestamp = null;
+    examWarned60s = false;
+    if (quizTimerBadge) {
+      quizTimerBadge.style.display = 'none';
+      quizTimerBadge.classList.remove('warning', 'critical');
+    }
+  }
+
+  function startExamTimer(minutes) {
+    stopExamTimer();
+    const mins = Math.max(0, parseInt(minutes, 10) || 0);
+    if (mins <= 0 || !quizTimerBadge || !quizTimerDisplay) return;
+
+    const totalMs = mins * 60 * 1000;
+    const warningThresholdSec = Math.max(60, Math.min(180, Math.round(mins * 60 * 0.2)));
+    examEndTimestamp = Date.now() + totalMs;
+    examWarned60s = false;
+    let lastBeepSecond = -1;
+
+    quizTimerBadge.style.display = 'inline-flex';
+
+    const tick = () => {
+      if (!examEndTimestamp) return;
+      const remainingMs = examEndTimestamp - Date.now();
+      const remainingSec = Math.max(0, Math.ceil(remainingMs / 1000));
+
+      quizTimerDisplay.textContent = formatCountdown(remainingSec);
+
+      quizTimerBadge.classList.remove('warning', 'critical');
+      if (remainingSec <= 60) {
+        quizTimerBadge.classList.add('critical');
+        if (!examWarned60s && remainingSec > 0) {
+          examWarned60s = true;
+          playTone(660, 0.14);
+          setTimeout(() => playTone(660, 0.14), 180);
+        }
+        if (remainingSec > 0 && remainingSec <= 5 && remainingSec !== lastBeepSecond) {
+          lastBeepSecond = remainingSec;
+          playTone(880, 0.08);
+        }
+      } else if (remainingSec <= warningThresholdSec) {
+        quizTimerBadge.classList.add('warning');
+      }
+
+      if (remainingMs <= 0) {
+        stopExamTimer();
+        playErrorSound();
+        showResults(true);
+      }
+    };
+
+    tick();
+    examTimerInterval = setInterval(tick, 250);
+  }
+
   // --- Iniciar Avaliação com o Nome Completo ---
   function handleStartQuiz() {
     const name = studentNameInput.value.trim();
@@ -1964,6 +2071,8 @@
 
     tryEnableFullscreen();
 
+    const cfg = getActiveExamConfig();
+    isShowingResults = false;
     candidateName = name;
     displayStudentName.textContent = candidateName;
     examStartTime = new Date();
@@ -1978,6 +2087,7 @@
     playClickSound();
     renderQuestion(currentIndex);
     updateScoreDisplay();
+    startExamTimer(cfg.timeLimitMinutes);
   }
 
   // --- Renderização da Questão ---
@@ -2159,14 +2269,22 @@
   }
 
   // --- Finalização e Envio para Banco de Dados ---
-  async function showResults() {
+  async function showResults(timedOut = false) {
+    if (isShowingResults) return;
+    isShowingResults = true;
+    stopExamTimer();
+
     quizArea.style.display = 'none';
     quizTopBar.style.display = 'none';
     resultScreen.classList.add('active');
 
     resultStudentName.textContent = candidateName || 'Não identificado';
     const now = new Date();
-    resultDate.textContent = `Realizado em: ${now.toLocaleDateString('pt-BR')} às ${now.toLocaleTimeString('pt-BR')}`;
+    const elapsedText = examStartTime ? ` • Tempo: ${formatElapsedDuration(now - examStartTime)}` : '';
+    resultDate.textContent = `Realizado em: ${now.toLocaleDateString('pt-BR')} às ${now.toLocaleTimeString('pt-BR')}${elapsedText}`;
+    if (resultTimeoutBanner) {
+      resultTimeoutBanner.style.display = timedOut ? 'inline-flex' : 'none';
+    }
     if (resultModeBadge) {
       resultModeBadge.textContent = (mode === 'exam') ? 'Modo Avaliação' : 'Modo Estudo';
       resultModeBadge.className = `badge-mode ${mode === 'exam' ? 'badge-exam' : 'badge-study'}`;
@@ -2781,12 +2899,15 @@
 
   // --- Reiniciar para Novo Participante ---
   function resetForNewParticipant() {
+    stopExamTimer();
+    isShowingResults = false;
     candidateName = '';
     studentNameInput.value = '';
     currentIndex = 0;
     userAnswers = {};
 
     resultScreen.classList.remove('active');
+    if (resultTimeoutBanner) resultTimeoutBanner.style.display = 'none';
     quizArea.style.display = 'none';
     quizTopBar.style.display = 'none';
     welcomeScreen.style.display = 'flex';
@@ -2795,14 +2916,19 @@
   }
 
   function restartCurrentQuiz() {
+    const cfg = getActiveExamConfig();
     buildExamSessionQuestions();
+    isShowingResults = false;
+    examStartTime = new Date();
     currentIndex = 0;
     userAnswers = {};
     resultScreen.classList.remove('active');
+    if (resultTimeoutBanner) resultTimeoutBanner.style.display = 'none';
     quizArea.style.display = 'grid';
     quizTopBar.style.display = 'flex';
     renderQuestion(currentIndex);
     updateScoreDisplay();
+    startExamTimer(cfg.timeLimitMinutes);
   }
 
   // --- Lightbox Modal ---
@@ -2897,6 +3023,7 @@
     }
 
     btnLockApp.addEventListener('click', () => {
+      stopExamTimer();
       sessionStorage.removeItem('garden_gold_unlocked');
       appLockScreen.classList.remove('unlocked');
       appUnlockPin.value = '';
@@ -3075,6 +3202,34 @@
       });
     }
 
+    async function applyActiveTimeLimit(minutesVal) {
+      const val = Math.max(0, Math.min(240, parseInt(minutesVal, 10) || 0));
+      if (qmActiveTimeLimit) qmActiveTimeLimit.value = String(val);
+      if (quizBank.activeBlockId === ALL_BLOCKS_ID) {
+        quizBank.mixTimeLimitMinutes = val;
+      } else {
+        const activeBlk = getBlockById(quizBank.activeBlockId);
+        if (activeBlk) activeBlk.timeLimitMinutes = val;
+      }
+      playClickSound();
+      const msg = val === 0
+        ? '✓ Timer desativado (prova sem limite de tempo).'
+        : `✓ Timer configurado para ${val} minuto${val === 1 ? '' : 's'} (entrega automática ao encerrar).`;
+      await persistBankAndRefresh(msg);
+    }
+
+    if (qmActiveTimeLimit) {
+      qmActiveTimeLimit.addEventListener('change', (e) => {
+        applyActiveTimeLimit(e.target.value);
+      });
+    }
+
+    qmTimerPresets.forEach(btn => {
+      btn.addEventListener('click', () => {
+        applyActiveTimeLimit(btn.dataset.minutes);
+      });
+    });
+
     if (btnQmCreateBlock && qmNewBlockName) {
       const createNewBlock = async () => {
         const name = (qmNewBlockName.value || '').trim();
@@ -3090,6 +3245,7 @@
           name,
           questionLimit: 12,
           shuffleQuestions: true,
+          timeLimitMinutes: 0,
           questions: []
         });
         qmSelectedBlockId = newId;
